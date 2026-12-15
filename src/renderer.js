@@ -10,7 +10,7 @@ import {
   MAX_AMMO,
   RELOAD_TIME,
   COLORS,
-} from './constants.js?v=20261215e';
+} from './constants.js?v=20261216a';
 
 export class ArenaRenderer {
   constructor(canvas) {
@@ -70,11 +70,24 @@ export class ArenaRenderer {
     if (state.focusTankId) {
       focusedTank = state.tanks.find((t) => t.id === state.focusTankId) || null;
       if (focusedTank) {
+        let aimX = focusedTank.x;
+        let aimY = focusedTank.y;
         targetZoom = state.focusZoom || 1.85;
+        if (state.focusSecondaryId) {
+          const sec = state.tanks.find((t) => t.id === state.focusSecondaryId && t.hp > 0);
+          if (sec) {
+            const d = Math.hypot(sec.x - focusedTank.x, sec.y - focusedTank.y);
+            if (d < 230) {
+              aimX = focusedTank.x * 0.64 + sec.x * 0.36;
+              aimY = focusedTank.y * 0.64 + sec.y * 0.36;
+              targetZoom = Math.max(1.38, Math.min(targetZoom, 275 / (d + 108)));
+            }
+          }
+        }
         const halfW = ARENA_WIDTH / (2 * targetZoom);
         const halfH = ARENA_HEIGHT / (2 * targetZoom);
-        targetX = Math.max(halfW, Math.min(ARENA_WIDTH - halfW, focusedTank.x));
-        targetY = Math.max(halfH, Math.min(ARENA_HEIGHT - halfH, focusedTank.y));
+        targetX = Math.max(halfW, Math.min(ARENA_WIDTH - halfW, aimX));
+        targetY = Math.max(halfH, Math.min(ARENA_HEIGHT - halfH, aimY));
       }
     }
 
@@ -193,9 +206,9 @@ export class ArenaRenderer {
     // 6. Particles
     this._drawParticles(ctx, frame.particles || []);
 
-    // 7. Focus Reticle & Architectural Spotlight Vignette
+    // 7. Focus Reticle & Peak Highlight Ring
     if (focusedTank) {
-      this._drawFocusReticle(ctx, focusedTank);
+      this._drawFocusReticle(ctx, focusedTank, opts.peakPulse || 0);
     }
 
     ctx.restore();
@@ -237,6 +250,17 @@ export class ArenaRenderer {
       ctx.fillText(text, pad + pad * 0.9, pad + pillH / 2 + 1);
       ctx.restore();
     }
+
+    // Minimalist bottom progress bar for highlight replays & exported videos
+    if (typeof opts.progress === 'number') {
+      ctx.save();
+      const barH = Math.max(3, Math.round(canvasH * 0.007));
+      ctx.fillStyle = 'rgba(24, 26, 31, 0.14)';
+      ctx.fillRect(0, canvasH - barH, canvasW, barH);
+      ctx.fillStyle = '#181A1F';
+      ctx.fillRect(0, canvasH - barH, canvasW * Math.max(0, Math.min(1, opts.progress)), barH);
+      ctx.restore();
+    }
   }
 
   _drawFocusThreatGuides(ctx, focusedTank, bullets) {
@@ -262,11 +286,19 @@ export class ArenaRenderer {
     ctx.restore();
   }
 
-  _drawFocusReticle(ctx, tank) {
+  _drawFocusReticle(ctx, tank, peakPulse = 0) {
     const pal = tank.palette || COLORS.player;
     const r = TANK_RADIUS + 14;
     ctx.save();
     ctx.translate(tank.x, tank.y);
+    if (peakPulse > 0.02) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 6 + (1 - peakPulse) * 16, 0, Math.PI * 2);
+      ctx.strokeStyle = pal.body;
+      ctx.globalAlpha = peakPulse * 0.55;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
 
     // Subtle hairline circle
     ctx.beginPath();

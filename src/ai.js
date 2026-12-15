@@ -6,15 +6,15 @@ import {
   TANK_MUZZLE_LENGTH,
   ARENA_WIDTH,
   ARENA_HEIGHT,
-} from './constants.js?v=20261215e';
+} from './constants.js?v=20261216a';
 import {
   wrapAngle,
   stepTankPhysics,
   simulateBulletPath,
   samplePathAtTime,
   raycastWalls,
-} from './physics.js?v=20261215e';
-import { posToCell, cellCenter, findShortestPath, computeBfsDistances } from './maze.js?v=20261215e';
+} from './physics.js?v=20261216a';
+import { posToCell, cellCenter, findShortestPath, computeBfsDistances } from './maze.js?v=20261216a';
 
 /**
  * Ultra-High Difficulty Fair Algorithmic AI (v4 Shooting + v3 Evasion):

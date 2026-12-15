@@ -11,25 +11,25 @@ import {
   MIN_AI_BRAWL_COUNT,
   MAX_AI_BRAWL_COUNT,
   COLORS,
-} from './constants.js?v=20261215e';
-import { generateMaze, pickSpawnPoints } from './maze.js?v=20261215e';
+} from './constants.js?v=20261216a';
+import { generateMaze, pickSpawnPoints } from './maze.js?v=20261216a';
 import {
   createTank,
   stepTankPhysics,
   tryFireTank,
   stepBullet,
-} from './physics.js?v=20261215e';
-import { TankAI } from './ai.js?v=20261215e';
-import { SoundEngine } from './audio.js?v=20261215e';
-import { ArenaRenderer } from './renderer.js?v=20261215e';
-import { InputController } from './input.js?v=20261215e';
+} from './physics.js?v=20261216a';
+import { TankAI } from './ai.js?v=20261216a';
+import { SoundEngine } from './audio.js?v=20261216a';
+import { ArenaRenderer } from './renderer.js?v=20261216a';
+import { InputController } from './input.js?v=20261216a';
 import {
   getSavedPlayerName,
   savePlayerName,
   fetchLeaderboard,
   submitMatchResult,
-} from './leaderboard.js?v=20261215e';
-import { HighlightRecorder } from './highlights.js?v=20261215e';
+} from './leaderboard.js?v=20261216a';
+import { HighlightRecorder } from './highlights.js?v=20261216a';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 54;
 const MAX_LIVE_BULLETS = 40;
@@ -66,6 +66,7 @@ const btnHudHighlights = document.getElementById('btn-hud-highlights');
 const tabHlAll = document.getElementById('tab-hl-all');
 const tabHlDodge = document.getElementById('tab-hl-dodge');
 const tabHlShot = document.getElementById('tab-hl-shot');
+const tabHlTactical = document.getElementById('tab-hl-tactical');
 const hlFilterTabs = document.getElementById('hl-filter-tabs');
 const hlCountBadge = document.getElementById('hl-count-badge');
 const btnCloseHl = document.getElementById('btn-close-hl');
@@ -77,6 +78,7 @@ const hlPlayerMeta = document.getElementById('hl-player-meta');
 const btnHlBack = document.getElementById('btn-hl-back');
 const btnHlSlow = document.getElementById('btn-hl-slow');
 const btnHlDlVideo = document.getElementById('btn-hl-dl-video');
+const btnHlDlGrid = document.getElementById('btn-hl-dl-grid');
 const btnHlDlPng = document.getElementById('btn-hl-dl-png');
 
 // Config controls
@@ -166,7 +168,10 @@ const recorder = new HighlightRecorder(renderer, {
       const target = state.tanks.find((t) => t.id === info.tankId && t.hp > 0);
       if (target) {
         state.focusTankId = target.id;
-        state.directorHoldTimer = 2.4;
+        state.focusSecondaryId = info.secondaryId || null;
+        state.focusZoom = info.secondaryId ? 1.62 : 1.9;
+        state.directorReason = info.badge || '高光瞬間';
+        state.directorHoldTimer = 2.5;
         lastRosterHtml = '';
       }
     }
@@ -205,7 +210,9 @@ const state = {
   shake: 0,
   prevPlayerAmmo: MAX_AMMO,
   focusTankId: null,
+  focusSecondaryId: null,
   focusZoom: 1.85,
+  directorReason: '高能追蹤',
   focusDeadTimer: 0,
   focusNextKillerId: null,
   autoDirector: false,
@@ -246,11 +253,17 @@ function setAutoDirector(enabled) {
   state.directorHoldTimer = 0;
   state.directorScanTimer = 0;
   if (state.autoDirector) {
-    const hot = recorder.findGlobalHotspot(state, state.aiEvading);
+    const hot = recorder.findGlobalHotspot(state, state.aiEvading, state.focusTankId);
     if (hot.tankId) {
       state.focusTankId = hot.tankId;
-      state.directorHoldTimer = 1.6;
+      state.focusSecondaryId = hot.secondaryId || null;
+      state.focusZoom = hot.recommendedZoom || 1.85;
+      state.directorReason = hot.reason || '高能追蹤';
+      state.directorHoldTimer = 1.8;
     }
+  } else {
+    state.focusSecondaryId = null;
+    state.focusZoom = 1.85;
   }
   lastRosterHtml = '';
   syncFocusPill();
@@ -265,6 +278,8 @@ function setFocusTank(tankId) {
     return;
   }
   state.autoDirector = false;
+  state.focusSecondaryId = null;
+  state.focusZoom = 1.85;
   if (!tankId || state.focusTankId === tankId) {
     state.focusTankId = null;
     state.focusDeadTimer = 0;
@@ -296,7 +311,7 @@ function syncFocusPill() {
   focusDot.style.background = t.palette ? t.palette.body : '#181A1F';
   const dodges = recorder.getDodgeCount(t.id);
   const status = t.hp > 0 ? `${t.hp}HP · 閃避 ${dodges}` : '已擊毀';
-  focusText.textContent = `${state.autoDirector ? '尋光導播' : '焦點'} ${t.label} · ${status}`;
+  focusText.textContent = state.autoDirector ? `尋光導播 · ${t.label} · ${state.directorReason}` : `焦點 ${t.label} · ${status}`;
 }
 
 function syncConfigUI() {
@@ -529,6 +544,7 @@ function renderHighlightsList() {
   tabHlAll.classList.toggle('active', activeHlFilter === 'all');
   tabHlDodge.classList.toggle('active', activeHlFilter === 'dodge');
   tabHlShot.classList.toggle('active', activeHlFilter === 'shot');
+  tabHlTactical.classList.toggle('active', activeHlFilter === 'tactical');
 
   const items = recorder.highlights.filter((hl) =>
     activeHlFilter === 'all' ? true : hl.category === activeHlFilter
@@ -553,6 +569,7 @@ function renderHighlightsList() {
           <div class="hl-actions">
             <button type="button" class="btn-mini" data-action="play" data-hl-id="${hl.id}">重播</button>
             <button type="button" class="btn-mini btn-mini-dark" data-action="dl-video" data-hl-id="${hl.id}">下載影片</button>
+            <button type="button" class="btn-mini" data-action="dl-grid" data-hl-id="${hl.id}">4格圖</button>
             <button type="button" class="btn-mini" data-action="dl-png" data-hl-id="${hl.id}">存圖</button>
           </div>
         </div>
@@ -568,9 +585,10 @@ async function triggerVideoDownload(hl, btnEl) {
   btnEl.disabled = true;
   btnEl.textContent = '匯出 0%';
   try {
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
     await recorder.downloadVideo(hl, (p) => {
       btnEl.textContent = `匯出 ${Math.round(p * 100)}%`;
-    });
+    }, isMobile);
     btnEl.textContent = '已下載';
     setTimeout(() => {
       btnEl.textContent = orig;
@@ -595,6 +613,8 @@ hlList.addEventListener('click', (e) => {
     startReplay(hl);
   } else if (action === 'dl-video') {
     triggerVideoDownload(hl, target);
+  } else if (action === 'dl-grid') {
+    recorder.downloadStoryboardPng(hl);
   } else if (action === 'dl-png') {
     recorder.downloadPng(hl);
   }
@@ -632,9 +652,11 @@ function startReplay(hl) {
     }
 
     const f = replay.activeHl.frames[replay.frameIdx];
-    const targetCam = recorder._computeClampedCam(f, replay.activeHl.tankId, 1.9);
+    const targetCam = recorder._computeClampedCam(f, replay.activeHl.tankId, 1.9, replay.activeHl.secondaryId);
     replay.camX += (targetCam.camX - replay.camX) * 0.22;
     replay.camY += (targetCam.camY - replay.camY) * 0.22;
+    const peakDist = Math.abs(replay.frameIdx - replay.activeHl.peakIdx);
+    const peakPulse = peakDist <= 10 ? 1 - peakDist / 10 : 0;
 
     renderer.renderFrameToContext(
       rCtx,
@@ -644,8 +666,10 @@ function startReplay(hl) {
       {
         camX: replay.camX,
         camY: replay.camY,
-        camZoom: 1.9,
+        camZoom: targetCam.camZoom,
         focusTankId: replay.activeHl.tankId,
+        peakPulse,
+        progress: replay.frameIdx / Math.max(1, replay.activeHl.frames.length - 1),
       }
     );
 
@@ -667,6 +691,7 @@ btnHudHighlights.addEventListener('click', openHighlightsModal);
 tabHlAll.addEventListener('click', () => { activeHlFilter = 'all'; renderHighlightsList(); });
 tabHlDodge.addEventListener('click', () => { activeHlFilter = 'dodge'; renderHighlightsList(); });
 tabHlShot.addEventListener('click', () => { activeHlFilter = 'shot'; renderHighlightsList(); });
+tabHlTactical.addEventListener('click', () => { activeHlFilter = 'tactical'; renderHighlightsList(); });
 btnOverlayHl.addEventListener('click', openHighlightsModal);
 btnCloseHl.addEventListener('click', closeHighlightsModal);
 btnClearHl.addEventListener('click', () => {
@@ -689,6 +714,9 @@ btnHlSlow.addEventListener('click', () => {
   btnHlSlow.textContent = replay.slowMo ? '0.5x 慢動作' : '1x 原速';
 });
 btnHlDlVideo.addEventListener('click', () => triggerVideoDownload(replay.activeHl, btnHlDlVideo));
+btnHlDlGrid.addEventListener('click', () => {
+  if (replay.activeHl) recorder.downloadStoryboardPng(replay.activeHl);
+});
 btnHlDlPng.addEventListener('click', () => {
   if (replay.activeHl) recorder.downloadPng(replay.activeHl);
 });
@@ -1030,21 +1058,38 @@ function stepSimulation(dt) {
       }
     }
 
-    // Global Highlight Hunter (Auto-Director): automatically tracks the highest-tension AI across the whole map
+    // Global Highlight Hunter (Auto-Director v2): hysteresis + smart 2-tank duel framing
     if (config.mode === 'brawl' && state.autoDirector && state.focusDeadTimer <= 0) {
       if (state.directorHoldTimer > 0) state.directorHoldTimer -= dt;
       state.directorScanTimer -= dt;
       if (state.directorScanTimer <= 0) {
-        state.directorScanTimer = 0.32;
-        const hot = recorder.findGlobalHotspot(state, state.aiEvading);
+        state.directorScanTimer = 0.28;
+        const hot = recorder.findGlobalHotspot(state, state.aiEvading, state.focusTankId);
         if (hot.tankId) {
           const curAlive = state.tanks.find((t) => t.id === state.focusTankId && t.hp > 0);
           if (!curAlive) {
             state.focusTankId = hot.tankId;
+            state.focusSecondaryId = hot.secondaryId || null;
+            state.focusZoom = hot.recommendedZoom || 1.85;
+            state.directorReason = hot.reason || '高能追蹤';
             state.directorHoldTimer = 1.8;
             lastRosterHtml = '';
-          } else if (hot.tankId !== state.focusTankId && state.directorHoldTimer <= 0 && hot.score >= 85) {
+          } else if (hot.tankId === state.focusTankId) {
+            // Keep updating dynamic duel framing & reason on current target smoothly
+            state.focusSecondaryId = hot.secondaryId || null;
+            state.focusZoom = hot.recommendedZoom || 1.85;
+            if (state.directorHoldTimer <= 0.6) {
+              state.directorReason = hot.reason || '高能追蹤';
+            }
+          } else if (
+            state.directorHoldTimer <= 0 &&
+            hot.score >= 75 &&
+            hot.score > hot.currentScore * 1.32 + 45
+          ) {
             state.focusTankId = hot.tankId;
+            state.focusSecondaryId = hot.secondaryId || null;
+            state.focusZoom = hot.recommendedZoom || 1.85;
+            state.directorReason = hot.reason || '高能追蹤';
             state.directorHoldTimer = 2.2;
             lastRosterHtml = '';
           }

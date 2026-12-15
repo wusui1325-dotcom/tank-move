@@ -17,7 +17,7 @@ import {
   BULLET_RADIUS,
   BULLET_LIFETIME,
   BULLET_TRAIL_MAX,
-} from './constants.js?v=20261215e';
+} from './constants.js?v=20261216a';
 
 export function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;

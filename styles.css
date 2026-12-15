@@ -1080,3 +1080,36 @@ button.roster-chip.focused {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Mobile / Tablet / In-App Browser Scroll & Touch Adaptation */
+.overlay-card,
+.hl-list,
+.lb-list-wrap {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.spectator-roster {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.spectator-roster::-webkit-scrollbar {
+  display: none;
+}
+
+button.roster-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+@media (min-width: 820px) and (orientation: landscape) {
+  .spectator-roster {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}

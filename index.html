@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>TANK MOVE — 2D 迷宮坦克對決</title>
   <meta name="description" content="純現代極簡風格 2D 豎屏迷宮坦克對決：真實履帶物理、無限反彈尖頭砲彈、多 AI 混戰、AI 互毆焦點視角、自動閃避高光錄製與全球排行榜。" />
-  <link rel="stylesheet" href="./styles.css?v=20261215e" />
+  <link rel="stylesheet" href="./styles.css?v=20261216a" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -211,17 +211,19 @@
                 </div>
                 <div class="hl-player-meta" id="hl-player-meta"></div>
                 <div class="hl-player-controls">
-                  <button type="button" id="btn-hl-back" class="btn-mini">返回列表</button>
+                  <button type="button" id="btn-hl-back" class="btn-mini">返回</button>
                   <button type="button" id="btn-hl-slow" class="btn-mini">0.5x 慢動作</button>
                   <button type="button" id="btn-hl-dl-video" class="btn-mini btn-mini-dark">下載影片</button>
+                  <button type="button" id="btn-hl-dl-grid" class="btn-mini">4格圖</button>
                   <button type="button" id="btn-hl-dl-png" class="btn-mini">存圖</button>
                 </div>
               </div>
 
-              <div class="mode-tabs" id="hl-filter-tabs" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:10px;">
+              <div class="mode-tabs" id="hl-filter-tabs" style="grid-template-columns:repeat(4,1fr);margin-bottom:10px;">
                 <button type="button" class="mode-tab active" id="tab-hl-all">全部</button>
-                <button type="button" class="mode-tab" id="tab-hl-dodge">極限閃避</button>
-                <button type="button" class="mode-tab" id="tab-hl-shot">神狙擊殺</button>
+                <button type="button" class="mode-tab" id="tab-hl-dodge">閃避</button>
+                <button type="button" class="mode-tab" id="tab-hl-shot">神狙</button>
+                <button type="button" class="mode-tab" id="tab-hl-tactical">戰術</button>
               </div>
 
               <!-- Highlights List -->
@@ -308,6 +310,6 @@
     </main>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261215e"></script>
+  <script type="module" src="./src/main.js?v=20261216a"></script>
 </body>
 </html>

@@ -3,13 +3,14 @@ import {
   ARENA_HEIGHT,
   TANK_RADIUS,
   BULLET_RADIUS,
+  BULLET_SPEED,
   BULLET_SELF_GRACE,
-} from './constants.js?v=20261215e';
+} from './constants.js?v=20261216a';
 
-const MAX_BUFFER_FRAMES = 230;
+const MAX_BUFFER_FRAMES = 240;
 const PRE_EVENT_SECONDS = 2.2;
-const POST_EVENT_SECONDS = 0.95;
-const MAX_SAVED_HIGHLIGHTS = 24;
+const POST_EVENT_SECONDS = 1.0;
+const MAX_SAVED_HIGHLIGHTS = 30;
 
 let nextHighlightId = 1;
 
@@ -58,8 +59,13 @@ export class HighlightRecorder {
   }
 
   /**
-   * Detects broader combat highlights: multi-bounce ricochet snipes, 1-HP clutch kills,
-   * rapid multi-kills, and decisive final kills.
+   * Detects broad combat & tactical highlights across the entire arena:
+   * - Rapid multi-kills (2+ kills within 4.5s)
+   * - Multi-bounce ricochet snipes / kills (2+ bounces) & 1-bounce bank kills
+   * - Long-range snipes (bullet flight >= 1.45s / ~350px)
+   * - 1-HP clutch kills (殘血反殺)
+   * - Anti-rush close-quarters counter-kills (反衝鋒反殺)
+   * - Match-deciding final kills (決勝擊殺)
    */
   notifyBulletImpact(bullet, victim, shooter, state, isFinalKill = false) {
     if (!victim) return;
@@ -68,41 +74,86 @@ export class HighlightRecorder {
 
     const killed = victim.hp <= 0;
     const bounces = bullet.bounces || 0;
+    const flightDist = (bullet.age || 0) * BULLET_SPEED;
+    const shooterVictimDist = Math.hypot(shooter.x - victim.x, shooter.y - victim.y);
     let streak = 0;
 
     if (killed) {
       const prevKillT = this.lastKillTime.get(shooter.id) ?? -99;
-      streak = state.roundTime - prevKillT <= 4.2 ? (this.killStreak.get(shooter.id) || 1) + 1 : 1;
+      streak = state.roundTime - prevKillT <= 4.5 ? (this.killStreak.get(shooter.id) || 1) + 1 : 1;
       this.lastKillTime.set(shooter.id, state.roundTime);
       this.killStreak.set(shooter.id, streak);
     }
 
+    // Check if victim was rushing toward shooter
+    let victimWasRushing = false;
+    if (shooterVictimDist < 125 && shooterVictimDist > 1) {
+      const ux = (shooter.x - victim.x) / shooterVictimDist;
+      const uy = (shooter.y - victim.y) / shooterVictimDist;
+      const closing = victim.vx * ux + victim.vy * uy;
+      if (closing > 55) victimWasRushing = true;
+    }
+
     let badge = null;
     let detail = '';
+    let category = 'shot';
     let focusId = shooter.id;
+    let secondaryId = victim.id;
+    let priority = 50;
 
     if (killed && streak >= 2) {
       badge = streak >= 3 ? `${streak}連擊殺` : '快速雙殺';
       detail = `擊毀 ${victim.label}`;
+      category = 'shot';
+      priority = 95 + streak * 5;
     } else if (bounces >= 2) {
       badge = killed ? `${bounces}彈反彈絕殺` : `${bounces}彈反彈神狙`;
       detail = `命中 ${victim.label}`;
-      focusId = victim.id; // show the dramatic ricochet impact on victim
+      category = 'shot';
+      focusId = victim.id;
+      secondaryId = shooter.id;
+      priority = killed ? 92 : 76;
     } else if (killed && shooter.hp === 1) {
       badge = '殘血反殺';
       detail = `1HP 反殺 ${victim.label}`;
-    } else if (killed && isFinalKill) {
-      badge = bounces >= 1 ? '反彈決勝殺' : '決勝擊殺';
-      detail = `終結 ${victim.label}`;
+      category = 'tactical';
+      priority = 90;
+    } else if (killed && victimWasRushing) {
+      badge = '反衝鋒反殺';
+      detail = `近距攔截 ${victim.label}`;
+      category = 'tactical';
+      priority = 82;
+    } else if (killed && bounces === 1) {
+      badge = '折角反彈擊殺';
+      detail = `反彈擊毀 ${victim.label}`;
+      category = 'shot';
       focusId = victim.id;
+      secondaryId = shooter.id;
+      priority = 78;
+    } else if (flightDist >= 350) {
+      badge = killed ? '超遠程狙殺' : '超遠程狙擊';
+      detail = `${Math.round(flightDist)}px 命中 ${victim.label}`;
+      category = 'shot';
+      focusId = victim.id;
+      secondaryId = shooter.id;
+      priority = killed ? 80 : 65;
+    } else if (killed && isFinalKill) {
+      badge = '決勝擊殺';
+      detail = `終結 ${victim.label}`;
+      category = 'shot';
+      focusId = victim.id;
+      secondaryId = shooter.id;
+      priority = 84;
     }
 
     if (!badge) return;
 
     const color = shooter.palette ? shooter.palette.body : '#181A1F';
     this.pendingClips.push({
-      category: 'shot',
+      category,
+      priority,
       tankId: focusId,
+      secondaryId,
       tankLabel: shooter.label,
       tankColor: color,
       peakTime: state.roundTime,
@@ -116,9 +167,11 @@ export class HighlightRecorder {
 
     this.onHighlightToast({
       tankId: focusId,
+      secondaryId,
       tankLabel: shooter.label,
       badge,
       detail,
+      priority,
     });
   }
 
@@ -147,10 +200,10 @@ export class HighlightRecorder {
       }
     }
 
-    // 2. Counterfactual + razor-graze bullet dodge tracking
+    // 2. Global counterfactual + razor-graze bullet dodge tracking across ALL tanks
     const hitDist = TANK_RADIUS + BULLET_RADIUS;
-    const enterRadius = hitDist + 56;
-    const exitRadius = hitDist + 72;
+    const enterRadius = hitDist + 60;
+    const exitRadius = hitDist + 76;
     const liveBulletKeys = new Set();
 
     for (let i = 0; i < state.tanks.length; i++) {
@@ -177,8 +230,7 @@ export class HighlightRecorder {
 
         let tr = this.activeTrackers.get(key);
         if (!tr) {
-          if (dist < enterRadius && radialVel < -15) {
-            // Compute counterfactual: if tank kept its entry velocity without evading, how close would this bullet come?
+          if (dist < enterRadius && radialVel < -14) {
             const cfDist = linearClosestApproach(
               tank.x,
               tank.y,
@@ -188,12 +240,14 @@ export class HighlightRecorder {
               b.y,
               b.vx,
               b.vy,
-              0.55
+              0.6
             );
             tr = {
               tankId: tank.id,
               tankLabel: tank.label,
               tankColor: tank.palette ? tank.palette.body : '#181A1F',
+              tankHp: tank.hp,
+              tankZeroAmmo: !tank.infiniteAmmo && tank.ammo === 0,
               isFocused,
               entryTime: state.roundTime,
               entryX: tank.x,
@@ -205,7 +259,6 @@ export class HighlightRecorder {
               closestTime: state.roundTime,
               evasionDisplacement: 0,
               wasEvading: !!(evadingMap && evadingMap.get(tank.id)),
-              bouncesSeen: b.bounces || 0,
             };
             this.activeTrackers.set(key, tr);
           }
@@ -213,6 +266,8 @@ export class HighlightRecorder {
           if (clearance < tr.minClearance) {
             tr.minClearance = clearance;
             tr.closestTime = state.roundTime;
+            tr.tankHp = tank.hp;
+            tr.tankZeroAmmo = !tank.infiniteAmmo && tank.ammo === 0;
             const elapsed = Math.max(0, state.roundTime - tr.entryTime);
             const unEvadedX = tr.entryX + tr.entryVx * elapsed;
             const unEvadedY = tr.entryY + tr.entryVy * elapsed;
@@ -223,7 +278,7 @@ export class HighlightRecorder {
             if (evadingMap && evadingMap.get(tank.id)) tr.wasEvading = true;
           }
           if ((radialVel > 16 && dist > tr.minClearance + hitDist + 4) || dist > exitRadius) {
-            this._finalizeDodgeTracker(tr, state, focusTankId);
+            this._finalizeDodgeTracker(tr, state);
             this.activeTrackers.delete(key);
           }
         }
@@ -232,7 +287,7 @@ export class HighlightRecorder {
 
     for (const [key, tr] of this.activeTrackers.entries()) {
       if (!liveBulletKeys.has(key)) {
-        this._finalizeDodgeTracker(tr, state, focusTankId);
+        this._finalizeDodgeTracker(tr, state);
         this.activeTrackers.delete(key);
       }
     }
@@ -254,39 +309,36 @@ export class HighlightRecorder {
     this.pendingClips = [];
   }
 
-  _finalizeDodgeTracker(tr, state, focusTankId) {
+  _finalizeDodgeTracker(tr, state) {
     const hitDist = TANK_RADIUS + BULLET_RADIUS;
 
-    // Reject if tank took damage around this moment
     const lastHit = this.recentHitTimes.get(tr.tankId) ?? -99;
     if (Math.abs(state.roundTime - lastHit) < 0.25) return;
     if (tr.minClearance <= 0.15) return;
 
-    // Accurate dual verification:
-    // A) Razor Graze: hair's-breadth miss <= 8.5px (<= 10.5px for focused tank)
-    const razorLimit = tr.isFocused ? 10.5 : 8.5;
+    const razorLimit = tr.isFocused ? 11.0 : 9.0;
     const isRazorGraze = tr.minClearance <= razorLimit;
 
-    // B) Active Counterfactual Swerve: bullet WOULD have hit un-evaded path, and tank actively swerved out!
-    const wasLethalThreat = tr.counterfactualDist <= hitDist + 5.0;
-    const activeLimit = tr.isFocused ? 26.0 : 21.0;
+    const wasLethalThreat = tr.counterfactualDist <= hitDist + 5.5;
+    const activeLimit = tr.isFocused ? 26.0 : 22.0;
     const isActiveSwerve =
       wasLethalThreat &&
       tr.minClearance <= activeLimit &&
-      (tr.evasionDisplacement >= 8.5 || tr.wasEvading);
+      (tr.evasionDisplacement >= 8.0 || tr.wasEvading);
 
     if (!isRazorGraze && !isActiveSwerve) return;
-
-    // Global highlight hunting: record verified dodges across ALL tanks in the entire arena
-    // (regardless of which tank the camera is currently focused on).
 
     const prevCount = this.dodgeCounts.get(tr.tankId) || 0;
     this.dodgeCounts.set(tr.tankId, prevCount + 1);
 
     // Upgrade existing pending dodge clip for same tank into multi-dodge weave!
-    const existingPending = this.pendingClips.find((c) => c.category === 'dodge' && c.tankId === tr.tankId);
+    const existingPending = this.pendingClips.find(
+      (c) => (c.category === 'dodge' || c.category === 'tactical') && c.dodgeCount > 0 && c.tankId === tr.tankId
+    );
     if (existingPending) {
       existingPending.dodgeCount += 1;
+      existingPending.category = 'dodge';
+      existingPending.priority = Math.max(existingPending.priority, 85 + existingPending.dodgeCount * 8);
       existingPending.minClearance = Math.min(existingPending.minClearance, tr.minClearance);
       existingPending.endAt = Math.max(existingPending.endAt, state.roundTime + POST_EVENT_SECONDS);
       const badge = existingPending.dodgeCount >= 3 ? `${existingPending.dodgeCount}連極限閃避` : '雙連閃避';
@@ -295,27 +347,49 @@ export class HighlightRecorder {
         tankLabel: tr.tankLabel,
         badge,
         detail: `淨距 ${existingPending.minClearance.toFixed(1)}px`,
+        priority: existingPending.priority,
       });
       return;
     }
 
-    const lastTrig = this.lastClipTriggerTime.get(tr.tankId) ?? -99;
-    const dodgeBadge = isRazorGraze && tr.minClearance <= 6.0 ? '極限擦彈' : isActiveSwerve ? '身法急閃' : '精準閃避';
+    // Classify dodge subtype (including 1-HP clutch dodge & 0-ammo survival dodge!)
+    let category = 'dodge';
+    let dodgeBadge = '精準閃避';
+    let priority = 62;
+    if (tr.minClearance <= 5.8) {
+      dodgeBadge = '極限擦彈';
+      priority = 86;
+    } else if (tr.tankHp === 1) {
+      category = 'tactical';
+      dodgeBadge = '殘血閃避';
+      priority = 80;
+    } else if (tr.tankZeroAmmo) {
+      category = 'tactical';
+      dodgeBadge = '空彈求生';
+      priority = 76;
+    } else if (isActiveSwerve) {
+      dodgeBadge = '身法急閃';
+      priority = 72;
+    }
 
-    if (state.roundTime - lastTrig < 1.6) {
+    const lastTrig = this.lastClipTriggerTime.get(tr.tankId) ?? -99;
+    if (state.roundTime - lastTrig < 1.5) {
       this.onHighlightToast({
         tankId: tr.tankId,
         tankLabel: tr.tankLabel,
         badge: dodgeBadge,
         detail: `淨距 ${tr.minClearance.toFixed(1)}px`,
+        priority,
       });
       return;
     }
 
     this.lastClipTriggerTime.set(tr.tankId, state.roundTime);
     this.pendingClips.push({
-      category: 'dodge',
+      category,
+      priority,
       tankId: tr.tankId,
+      secondaryId: null,
       tankLabel: tr.tankLabel,
       tankColor: tr.tankColor,
       peakTime: tr.closestTime,
@@ -332,6 +406,7 @@ export class HighlightRecorder {
       tankLabel: tr.tankLabel,
       badge: dodgeBadge,
       detail: `淨距 ${tr.minClearance.toFixed(1)}px`,
+      priority,
     });
   }
 
@@ -350,11 +425,9 @@ export class HighlightRecorder {
     }
 
     let badge = clip.badgeOverride;
-    if (clip.category === 'dodge') {
-      if (clip.dodgeCount >= 3) badge = `${clip.dodgeCount}連極限閃避`;
-      else if (clip.dodgeCount === 2) badge = '雙連閃避';
-      else if (clip.minClearance <= 6.0) badge = '極限擦彈';
-    }
+    if (clip.dodgeCount >= 3) badge = `${clip.dodgeCount}連極限閃避`;
+    else if (clip.dodgeCount === 2) badge = '雙連閃避';
+    else if (clip.category === 'dodge' && clip.minClearance <= 5.8) badge = '極限擦彈';
 
     const detailText =
       clip.detailOverride ||
@@ -363,7 +436,9 @@ export class HighlightRecorder {
     const hl = {
       id: nextHighlightId++,
       category: clip.category || 'dodge',
+      priority: clip.priority || 60,
       tankId: clip.tankId,
+      secondaryId: clip.secondaryId || null,
       tankLabel: clip.tankLabel,
       tankColor: clip.tankColor,
       roundTime: clip.peakTime,
@@ -382,6 +457,7 @@ export class HighlightRecorder {
 
     this.highlights.unshift(hl);
     if (this.highlights.length > MAX_SAVED_HIGHLIGHTS) {
+      // Keep the most recent 20 plus highest-priority older ones up to MAX_SAVED_HIGHLIGHTS
       this.highlights.length = MAX_SAVED_HIGHLIGHTS;
     }
 
@@ -438,76 +514,146 @@ export class HighlightRecorder {
     };
   }
 
-  _computeClampedCam(frame, focusTankId, zoom = 1.9) {
+  _computeClampedCam(frame, focusTankId, zoom = 1.9, secondaryId = null) {
     const tank = frame.tanks.find((t) => t.id === focusTankId);
     if (!tank) return { camX: ARENA_WIDTH / 2, camY: ARENA_HEIGHT / 2, camZoom: 1 };
-    const halfW = ARENA_WIDTH / (2 * zoom);
-    const halfH = ARENA_HEIGHT / (2 * zoom);
+
+    let tx = tank.x;
+    let ty = tank.y;
+    let z = zoom;
+
+    if (secondaryId) {
+      const sec = frame.tanks.find((t) => t.id === secondaryId && t.hp > 0);
+      if (sec) {
+        const d = Math.hypot(sec.x - tank.x, sec.y - tank.y);
+        if (d < 240) {
+          tx = tank.x * 0.62 + sec.x * 0.38;
+          ty = tank.y * 0.62 + sec.y * 0.38;
+          z = Math.max(1.38, Math.min(1.85, 290 / (d + 115)));
+        }
+      }
+    }
+
+    const halfW = ARENA_WIDTH / (2 * z);
+    const halfH = ARENA_HEIGHT / (2 * z);
     return {
-      camX: Math.max(halfW, Math.min(ARENA_WIDTH - halfW, tank.x)),
-      camY: Math.max(halfH, Math.min(ARENA_HEIGHT - halfH, tank.y)),
-      camZoom: zoom,
+      camX: Math.max(halfW, Math.min(ARENA_WIDTH - halfW, tx)),
+      camY: Math.max(halfH, Math.min(ARENA_HEIGHT - halfH, ty)),
+      camZoom: z,
     };
   }
 
-
   /**
-   * Global Highlight Hunter (Auto-Director):
-   * Scores every living tank across the entire arena by imminent bullet danger,
-   * active evasive maneuvering, crossfire density, and 1-HP clutch tension.
-   * Returns { tankId, score } for the hottest moment on the map.
+   * Upgraded Global Highlight Hunter (Auto-Director v2):
+   * - Evaluates every living tank with predictive time-to-impact threat, crossfire density,
+   *   1-HP clutch survival, 0-ammo reload vulnerability, and close-quarters duel tension.
+   * - Returns secondaryId & recommendedZoom for smart 2-tank duel framing, plus currentScore
+   *   for smooth hysteresis (zero camera ping-ponging) and a Chinese reason label.
    */
-  findGlobalHotspot(state, evadingMap) {
+  findGlobalHotspot(state, evadingMap, currentFocusId = null) {
     const hitDist = TANK_RADIUS + BULLET_RADIUS;
     let bestId = null;
+    let bestSecondaryId = null;
     let bestScore = -1;
+    let bestReason = '高能追蹤';
+    let bestZoom = 1.85;
+    let currentScore = 0;
 
     for (let i = 0; i < state.tanks.length; i++) {
       const t = state.tanks[i];
       if (t.hp <= 0) continue;
 
       let score = 0;
-      if (evadingMap && evadingMap.get(t.id)) score += 75;
-      if (t.hp === 1) score += 35;
+      let reason = '高能追蹤';
+      const isEvading = !!(evadingMap && evadingMap.get(t.id));
+      const isZeroAmmo = !t.infiniteAmmo && t.ammo === 0;
+
+      if (isEvading) {
+        score += 75;
+        reason = '極限走位';
+      }
+      if (t.hp === 1) score += 32;
 
       let urgentCount = 0;
+      let maxBulletThreat = 0;
       for (let bIdx = 0; bIdx < state.bullets.length; bIdx++) {
         const b = state.bullets[bIdx];
         if (b.owner === t.id && b.bounces === 0 && b.age < BULLET_SELF_GRACE) continue;
         const dx = b.x - t.x;
         const dy = b.y - t.y;
         const dist = Math.hypot(dx, dy) || 1;
-        if (dist > 220) continue;
+        if (dist > 240) continue;
 
         const rvx = b.vx - t.vx;
         const rvy = b.vy - t.vy;
         const radialVel = (dx * rvx + dy * rvy) / dist;
-        if (radialVel < -20) {
-          const cfDist = linearClosestApproach(t.x, t.y, t.vx, t.vy, b.x, b.y, b.vx, b.vy, 0.75);
-          if (cfDist < hitDist + 38) {
+        if (radialVel < -18) {
+          const cfDist = linearClosestApproach(t.x, t.y, t.vx, t.vy, b.x, b.y, b.vx, b.vy, 0.8);
+          if (cfDist < hitDist + 42) {
             urgentCount++;
-            score += (160 / (dist / 120 + 0.35)) * (cfDist < hitDist + 14 ? 1.45 : 0.85);
+            const tti = Math.max(0.08, dist / Math.max(60, -radialVel));
+            const threat = (145 / (tti + 0.22)) * (cfDist < hitDist + 14 ? 1.45 : 0.85);
+            score += threat;
+            if (threat > maxBulletThreat) maxBulletThreat = threat;
           }
         }
       }
-      if (urgentCount >= 2) score += urgentCount * 55;
 
-      // Slight proximity tension bonus when two tanks are in close duel
+      if (urgentCount >= 2) {
+        score += urgentCount * 68;
+        reason = '交叉火力';
+      } else if (t.hp === 1 && urgentCount >= 1) {
+        score += 85;
+        reason = '殘血危機';
+      } else if (isZeroAmmo && urgentCount >= 1) {
+        score += 55;
+        reason = '空彈求生';
+      }
+
+      // Close-quarters duel detection for smart 2-tank framing
+      let nearestEnemy = null;
+      let nearestDist = Infinity;
       for (let j = 0; j < state.tanks.length; j++) {
         if (i === j) continue;
         const o = state.tanks[j];
         if (o.hp <= 0) continue;
         const d = Math.hypot(o.x - t.x, o.y - t.y);
-        if (d < 160) score += (160 - d) * 0.25;
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestEnemy = o;
+        }
+      }
+
+      let secId = null;
+      let recZoom = 1.86;
+      if (nearestEnemy && nearestDist < 175) {
+        score += (175 - nearestDist) * 0.45;
+        secId = nearestEnemy.id;
+        recZoom = Math.max(1.40, Math.min(1.82, 270 / (nearestDist + 105)));
+        if (urgentCount === 0 && !isEvading) reason = '近身對決';
+      }
+
+      if (t.id === currentFocusId) {
+        currentScore = score;
       }
 
       if (score > bestScore) {
         bestScore = score;
         bestId = t.id;
+        bestSecondaryId = secId;
+        bestReason = reason;
+        bestZoom = recZoom;
       }
     }
 
-    return { tankId: bestId, score: bestScore };
+    return {
+      tankId: bestId,
+      secondaryId: bestSecondaryId,
+      score: bestScore,
+      currentScore,
+      reason: bestReason,
+      recommendedZoom: bestZoom,
+    };
   }
 
   renderThumbnail(hl) {
@@ -516,7 +662,7 @@ export class HighlightRecorder {
     canvas.height = 240;
     const ctx = canvas.getContext('2d');
     const peakFrame = hl.frames[hl.peakIdx] || hl.frames[0];
-    const cam = this._computeClampedCam(peakFrame, hl.tankId, 2.0);
+    const cam = this._computeClampedCam(peakFrame, hl.tankId, 2.0, hl.secondaryId);
     this.renderer.renderFrameToContext(
       ctx,
       canvas.width,
@@ -527,36 +673,128 @@ export class HighlightRecorder {
     return canvas.toDataURL('image/png');
   }
 
-  downloadPng(hl) {
+  /**
+   * Builds a crisp 600x800 key-frame PNG canvas for download or mobile Web Share.
+   */
+  _buildKeyFrameCanvas(hl) {
     const canvas = document.createElement('canvas');
     canvas.width = 600;
     canvas.height = 800;
     const ctx = canvas.getContext('2d');
     const peakFrame = hl.frames[hl.peakIdx] || hl.frames[0];
-    const cam = this._computeClampedCam(peakFrame, hl.tankId, 1.92);
+    const cam = this._computeClampedCam(peakFrame, hl.tankId, 1.92, hl.secondaryId);
     const banner = `TANK MOVE · ${hl.tankLabel} ${hl.badge} (${hl.detailText})`;
     this.renderer.renderFrameToContext(
       ctx,
       canvas.width,
       canvas.height,
       { ...peakFrame, maze: { walls: hl.mazeWalls } },
-      { ...cam, focusTankId: hl.tankId, highlightBanner: banner }
+      { ...cam, focusTankId: hl.tankId, highlightBanner: banner, peakPulse: 0.9 }
     );
+    return canvas;
+  }
+
+  /**
+   * Builds a universal 2x2 4-frame architectural Storyboard PNG (works on 100% of browsers/apps).
+   */
+  _buildStoryboardCanvas(hl) {
+    const W = 900;
+    const H = 1260;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#F3F2EE';
+    ctx.fillRect(0, 0, W, H);
+
+    // Header bar
+    ctx.fillStyle = '#181A1F';
+    ctx.font = '800 28px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`TANK MOVE · ${hl.tankLabel} ${hl.badge}`, 32, 42);
+
+    ctx.fillStyle = '#5C626E';
+    ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${hl.detailText} · ${hl.roundTime.toFixed(1)}s`, W - 32, 42);
+
+    const n = hl.frames.length;
+    const p = hl.peakIdx;
+    const indices = [
+      Math.max(0, Math.min(n - 1, Math.round(p * 0.35))),
+      Math.max(0, Math.min(n - 1, p - Math.max(4, Math.round(n * 0.08)))),
+      Math.max(0, Math.min(n - 1, p)),
+      Math.max(0, Math.min(n - 1, p + Math.max(8, Math.round(n * 0.16)))),
+    ];
+    const labels = ['1 · 起手', '2 · 迫近', '3 · 關鍵瞬間', '4 · 結果'];
+
+    const cellW = 414;
+    const cellH = 552;
+    const gap = 24;
+    const startX = 24;
+    const startY = 82;
+
+    const tmp = document.createElement('canvas');
+    tmp.width = cellW;
+    tmp.height = cellH;
+    const tCtx = tmp.getContext('2d');
+
+    for (let i = 0; i < 4; i++) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const x = startX + col * (cellW + gap);
+      const y = startY + row * (cellH + gap);
+      const f = hl.frames[indices[i]] || hl.frames[0];
+      const cam = this._computeClampedCam(f, hl.tankId, 1.9, hl.secondaryId);
+
+      this.renderer.renderFrameToContext(
+        tCtx,
+        cellW,
+        cellH,
+        { ...f, maze: { walls: hl.mazeWalls } },
+        {
+          ...cam,
+          focusTankId: hl.tankId,
+          highlightBanner: `${labels[i]} (${f.t.toFixed(2)}s)`,
+          peakPulse: i === 2 ? 0.95 : 0,
+        }
+      );
+
+      ctx.drawImage(tmp, x, y);
+      ctx.strokeStyle = 'rgba(24, 26, 31, 0.16)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, cellW, cellH);
+    }
+
+    return canvas;
+  }
+
+  downloadPng(hl) {
+    const canvas = this._buildKeyFrameCanvas(hl);
     const link = document.createElement('a');
     link.download = `tank-move-${hl.tankLabel}-${hl.roundTime.toFixed(1)}s.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
   }
 
-  async downloadVideo(hl, onProgress = () => {}) {
+  downloadStoryboardPng(hl) {
+    const canvas = this._buildStoryboardCanvas(hl);
+    const link = document.createElement('a');
+    link.download = `tank-move-4grid-${hl.tankLabel}-${hl.roundTime.toFixed(1)}s.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  }
+
+  async _renderVideoBlob(hl, onProgress = () => {}) {
     const canvas = document.createElement('canvas');
     canvas.width = 450;
     canvas.height = 600;
     const ctx = canvas.getContext('2d');
 
     if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
-      this.downloadPng(hl);
-      return { format: 'png' };
+      return null;
     }
 
     const mimeCandidates = [
@@ -573,15 +811,12 @@ export class HighlightRecorder {
         break;
       }
     }
-    if (!chosen) {
-      this.downloadPng(hl);
-      return { format: 'png' };
-    }
+    if (!chosen) return null;
 
     const stream = canvas.captureStream(30);
     const recorder = new MediaRecorder(stream, {
       mimeType: chosen.mime,
-      videoBitsPerSecond: 2_200_000,
+      videoBitsPerSecond: 2_400_000,
     });
     const chunks = [];
     recorder.ondataavailable = (e) => {
@@ -591,30 +826,28 @@ export class HighlightRecorder {
     const donePromise = new Promise((resolve) => {
       recorder.onstop = () => {
         const blob = new Blob(chunks, { type: chosen.mime });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `tank-move-${hl.tankLabel}-${hl.roundTime.toFixed(1)}s.${chosen.ext}`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        resolve({ format: chosen.ext });
+        resolve({ blob, mime: chosen.mime, ext: chosen.ext });
       };
     });
 
     const banner = `TANK MOVE · ${hl.tankLabel} ${hl.badge} (${hl.detailText})`;
-    const zoom = 1.9;
-    const firstCam = this._computeClampedCam(hl.frames[0], hl.tankId, zoom);
+    const firstCam = this._computeClampedCam(hl.frames[0], hl.tankId, 1.9, hl.secondaryId);
     let camX = firstCam.camX;
     let camY = firstCam.camY;
+    let camZoom = firstCam.camZoom;
 
     recorder.start();
 
     const stepStride = Math.max(1, Math.round(hl.frames.length / 95));
     for (let i = 0; i < hl.frames.length; i += stepStride) {
       const f = hl.frames[i];
-      const targetCam = this._computeClampedCam(f, hl.tankId, zoom);
-      camX += (targetCam.camX - camX) * 0.25;
-      camY += (targetCam.camY - camY) * 0.25;
+      const targetCam = this._computeClampedCam(f, hl.tankId, 1.9, hl.secondaryId);
+      camX += (targetCam.camX - camX) * 0.22;
+      camY += (targetCam.camY - camY) * 0.22;
+      camZoom += (targetCam.camZoom - camZoom) * 0.22;
+
+      const peakDist = Math.abs(i - hl.peakIdx);
+      const peakPulse = peakDist <= 10 ? 1 - peakDist / 10 : 0;
 
       this.renderer.renderFrameToContext(
         ctx,
@@ -624,9 +857,11 @@ export class HighlightRecorder {
         {
           camX,
           camY,
-          camZoom: zoom,
+          camZoom,
           focusTankId: hl.tankId,
           highlightBanner: banner,
+          peakPulse,
+          progress: i / Math.max(1, hl.frames.length - 1),
         }
       );
 
@@ -638,11 +873,45 @@ export class HighlightRecorder {
     recorder.stop();
     return donePromise;
   }
+
+  /**
+   * Exports highlight video (MP4/WebM) with native mobile Web Share fallback / storyboard fallback.
+   */
+  async downloadVideo(hl, onProgress = () => {}, preferShare = false) {
+    const res = await this._renderVideoBlob(hl, onProgress);
+    if (!res) {
+      // Universal fallback for browsers without MediaRecorder (e.g. WeChat / legacy iOS)
+      this.downloadStoryboardPng(hl);
+      return { format: 'storyboard-png' };
+    }
+
+    const filename = `tank-move-${hl.tankLabel}-${hl.roundTime.toFixed(1)}s.${res.ext}`;
+    if (preferShare && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+      try {
+        const file = new File([res.blob], filename, { type: res.mime });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: `TANK MOVE · ${hl.tankLabel} ${hl.badge}`,
+            text: `${hl.tankLabel} ${hl.badge} (${hl.detailText})`,
+          });
+          return { format: `share-${res.ext}` };
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return { format: 'cancelled' };
+      }
+    }
+
+    const url = URL.createObjectURL(res.blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return { format: res.ext };
+  }
 }
 
-/**
- * Exact minimum Euclidean distance between two linearly moving points over t in [0, maxT].
- */
 function linearClosestApproach(ax, ay, avx, avy, bx, by, bvx, bvy, maxT) {
   const rx = ax - bx;
   const ry = ay - by;

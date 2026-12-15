@@ -5,7 +5,7 @@ import {
   MAZE_ROWS,
   CELL_SIZE,
   WALL_THICKNESS,
-} from './constants.js?v=20261215e';
+} from './constants.js?v=20261216a';
 
 /**
  * Generates a dense 6x8 (3:4) braided labyrinth with many interior walls.
