@@ -25,9 +25,13 @@ export function wrapAngle(a) {
   return a;
 }
 
-export function createTank(id, x, y, angle) {
+export function createTank(id, x, y, angle, options = {}) {
   return {
     id,
+    isPlayer: Boolean(options.isPlayer),
+    label: options.label || id,
+    palette: options.palette || null,
+    infiniteAmmo: Boolean(options.infiniteAmmo),
     x,
     y,
     angle,
@@ -40,21 +44,17 @@ export function createTank(id, x, y, angle) {
     rightTrackPos: 0,
     hp: TANK_MAX_HP,
     ammo: MAX_AMMO,
-    reloadTimer: 0, // counts 0 -> RELOAD_TIME whenever ammo < MAX_AMMO
-    recoilVisual: 0, // barrel kickback visual
+    reloadTimer: 0,
+    recoilVisual: 0,
     hitFlash: 0,
     shotsFired: 0,
+    kills: 0,
     treadAccum: 0,
   };
 }
 
-/**
- * Resolves circle vs AABB collisions with smooth wall sliding.
- * Returns true if any wall contact occurred.
- */
 export function resolveCircleWalls(pos, radius, walls) {
   let hit = false;
-  // Two relaxation passes handle concave maze corners cleanly
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -72,7 +72,6 @@ export function resolveCircleWalls(pos, radius, walls) {
           pos.x += (dx / dist) * overlap;
           pos.y += (dy / dist) * overlap;
         } else {
-          // Center inside AABB fallback: push out along shallowest axis
           const leftPen = pos.x - w.x;
           const rightPen = w.x + w.w - pos.x;
           const topPen = pos.y - w.y;
@@ -91,12 +90,6 @@ export function resolveCircleWalls(pos, radius, walls) {
   return hit;
 }
 
-/**
- * Shared tracked-vehicle physics step.
- * Both Player and AI pass ONLY (jx, jy) in [-1, 1] (magnitude clamped to 1).
- * Uses realistic differential-drive inertia, track turning torque, neutral-steer pivot,
- * lateral grip damping, and wall-sliding collision.
- */
 export function stepTankPhysics(tank, jx, jy, dt, walls) {
   let mag = Math.hypot(jx, jy);
   if (mag > 1) {
@@ -113,21 +106,17 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
     const diff = wrapAngle(desiredAngle - tank.angle);
     const absDiff = Math.abs(diff);
 
-    // Tracked steering torque: proportional to angular error, clamped to max turn rate
     targetAngVel = Math.max(-TANK_MAX_TURN_RATE, Math.min(TANK_MAX_TURN_RATE, diff * 7.2));
 
     if (absDiff <= 1.92) {
-      // Forward drive while curving tracks smoothly (slower while making sharp turns)
       const alignment = Math.max(0.16, Math.cos(diff * 0.82));
       targetForward = mag * TANK_MAX_SPEED * alignment;
     } else {
-      // Sharp reversal (>110 deg): neutral-steer pivot turn on treads
       targetForward = 0;
       targetAngVel = Math.sign(diff || 1) * TANK_MAX_TURN_RATE;
     }
   }
 
-  // Apply rotational inertia to tracks
   const angDelta = targetAngVel - tank.angularVel;
   const maxAngStep = TANK_TURN_ACCEL * dt;
   if (Math.abs(angDelta) <= maxAngStep) {
@@ -137,7 +126,6 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
   }
   tank.angle = wrapAngle(tank.angle + tank.angularVel * dt);
 
-  // Project existing world velocity into new hull frame to model track grip & subtle drift
   const fx = Math.cos(tank.angle);
   const fy = Math.sin(tank.angle);
   const rx = -fy;
@@ -146,7 +134,6 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
   let curForward = tank.vx * fx + tank.vy * fy;
   let curLateral = tank.vx * rx + tank.vy * ry;
 
-  // Longitudinal track acceleration / braking
   const fwdDelta = targetForward - curForward;
   const isBraking = Math.abs(targetForward) < Math.abs(curForward) || Math.sign(targetForward) !== Math.sign(curForward);
   const maxFwdStep = (isBraking ? TANK_BRAKE : TANK_ACCEL) * dt;
@@ -156,7 +143,6 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
     curForward += Math.sign(fwdDelta) * maxFwdStep;
   }
 
-  // Lateral grip: rubber/steel treads strongly resist sideways sliding, with slight heavy slip
   const lateralDecay = Math.exp(-TANK_LATERAL_GRIP * dt);
   curLateral *= lateralDecay;
 
@@ -172,7 +158,6 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
 
   const collided = resolveCircleWalls(tank, TANK_RADIUS, walls);
   if (collided && dt > 1e-6) {
-    // Update velocity to match actual post-slide displacement (prevents energy buildup into walls)
     const actualVx = (tank.x - prevX) / dt;
     const actualVy = (tank.y - prevY) / dt;
     tank.vx = tank.vx * 0.35 + actualVx * 0.65;
@@ -180,14 +165,12 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
     tank.forwardSpeed = tank.vx * fx + tank.vy * fy;
   }
 
-  // Differential track animation positions
   const halfTrackWidth = 13;
   const leftV = curForward - tank.angularVel * halfTrackWidth;
   const rightV = curForward + tank.angularVel * halfTrackWidth;
   tank.leftTrackPos += leftV * dt;
   tank.rightTrackPos += rightV * dt;
 
-  // Visual timers
   if (tank.recoilVisual > 0) {
     tank.recoilVisual = Math.max(0, tank.recoilVisual - dt * 26);
   }
@@ -195,8 +178,10 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
     tank.hitFlash = Math.max(0, tank.hitFlash - dt);
   }
 
-  // Automatic 5-second reload whenever ammo is not full (< 3)
-  if (tank.ammo < MAX_AMMO) {
+  if (tank.infiniteAmmo) {
+    tank.ammo = MAX_AMMO;
+    tank.reloadTimer = 0;
+  } else if (tank.ammo < MAX_AMMO) {
     tank.reloadTimer += dt;
     if (tank.reloadTimer >= RELOAD_TIME) {
       tank.ammo = MAX_AMMO;
@@ -207,10 +192,6 @@ export function stepTankPhysics(tank, jx, jy, dt, walls) {
   }
 }
 
-/**
- * Exact ray vs expanded AABB intersection for continuous swept bullet collision.
- * Returns { t, nx, ny } where t is travel distance in [0, maxDist], or null if no hit.
- */
 export function raycastWalls(ox, oy, dx, dy, maxDist, walls, padding = BULLET_RADIUS) {
   let bestT = maxDist + 1;
   let bestNx = 0;
@@ -227,8 +208,7 @@ export function raycastWalls(ox, oy, dx, dy, maxDist, walls, padding = BULLET_RA
     const minY = w.y - padding;
     const maxY = w.y + w.h + padding;
 
-    let tmin, tmax, nx, ny;
-
+    let tmin, tmax, nx;
     if (invDx === Infinity) {
       if (ox < minX || ox > maxX) continue;
       tmin = -Infinity;
@@ -270,24 +250,19 @@ export function raycastWalls(ox, oy, dx, dy, maxDist, walls, padding = BULLET_RA
 
     if (tmin > tymax || tymin > tmax) continue;
 
-    let enterT;
-    let hitNx = 0;
-    let hitNy = 0;
+    let enterT, hitNx = 0, hitNy = 0;
     if (tymin > tmin) {
       enterT = tymin;
-      hitNx = 0;
       hitNy = tny;
     } else {
       enterT = tmin;
       hitNx = nx;
-      hitNy = 0;
     }
 
     const exitT = Math.min(tmax, tymax);
     if (exitT < 0) continue;
 
     if (enterT >= -1e-4 && enterT <= maxDist && enterT < bestT) {
-      // Only accept hits where ray is moving into the surface
       const dot = dx * hitNx + dy * hitNy;
       if (dot < -1e-6) {
         bestT = Math.max(0, enterT);
@@ -301,25 +276,21 @@ export function raycastWalls(ox, oy, dx, dy, maxDist, walls, padding = BULLET_RA
   return hit ? { t: bestT, nx: bestNx, ny: bestNy } : null;
 }
 
-/**
- * Fires a pointed shell from tank's current facing direction.
- * No fire-interval cooldown; only requires ammo > 0.
- * Returns the newly created bullet object or null if empty.
- */
 export function tryFireTank(tank, walls) {
-  if (tank.ammo <= 0 || tank.hp <= 0) return null;
+  if (tank.hp <= 0) return null;
+  if (!tank.infiniteAmmo && tank.ammo <= 0) return null;
 
-  tank.ammo -= 1;
+  if (!tank.infiniteAmmo) {
+    tank.ammo -= 1;
+  }
   tank.shotsFired += 1;
   tank.recoilVisual = 5.5;
 
-  // Apply subtle track recoil along hull axis
   const fx = Math.cos(tank.angle);
   const fy = Math.sin(tank.angle);
   tank.vx -= fx * TANK_RECOIL_SPEED;
   tank.vy -= fy * TANK_RECOIL_SPEED;
 
-  // Compute safe muzzle spawn point; if muzzle intersects a wall, bounce right at the wall surface
   let spawnX = tank.x + fx * TANK_MUZZLE_LENGTH;
   let spawnY = tank.y + fy * TANK_MUZZLE_LENGTH;
   let dirX = fx;
@@ -332,8 +303,8 @@ export function tryFireTank(tank, walls) {
     spawnX = tank.x + fx * safeT;
     spawnY = tank.y + fy * safeT;
     const dot = dirX * muzzleHit.nx + dirY * muzzleHit.ny;
-    dirX = dirX - 2 * dot * muzzleHit.nx;
-    dirY = dirY - 2 * dot * muzzleHit.ny;
+    dirX -= 2 * dot * muzzleHit.nx;
+    dirY -= 2 * dot * muzzleHit.ny;
     const len = Math.hypot(dirX, dirY) || 1;
     dirX /= len;
     dirY /= len;
@@ -342,6 +313,7 @@ export function tryFireTank(tank, walls) {
 
   return {
     owner: tank.id,
+    palette: tank.palette,
     x: spawnX,
     y: spawnY,
     vx: dirX * BULLET_SPEED,
@@ -353,10 +325,6 @@ export function tryFireTank(tank, walls) {
   };
 }
 
-/**
- * Advances a bullet with exact continuous reflection (infinite bounces).
- * Returns array of bounce impact points { x, y, nx, ny } for sparks & audio.
- */
 export function stepBullet(bullet, dt, walls) {
   bullet.age += dt;
   const bounces = [];
@@ -379,12 +347,10 @@ export function stepBullet(bullet, dt, walls) {
       bullet.x += dx * travel;
       bullet.y += dy * travel;
 
-      // Reflect velocity
       const dot = bullet.vx * hit.nx + bullet.vy * hit.ny;
       bullet.vx -= 2 * dot * hit.nx;
       bullet.vy -= 2 * dot * hit.ny;
 
-      // Normalize strictly to BULLET_SPEED to prevent float drift across infinite bounces
       const newSpeed = Math.hypot(bullet.vx, bullet.vy) || 1;
       bullet.vx = (bullet.vx / newSpeed) * BULLET_SPEED;
       bullet.vy = (bullet.vy / newSpeed) * BULLET_SPEED;
@@ -397,7 +363,6 @@ export function stepBullet(bullet, dt, walls) {
     }
   }
 
-  // Record trail
   const last = bullet.trail[bullet.trail.length - 1];
   if (!last || Math.hypot(bullet.x - last.x, bullet.y - last.y) > 4.5) {
     bullet.trail.push({ x: bullet.x, y: bullet.y });
@@ -409,10 +374,6 @@ export function stepBullet(bullet, dt, walls) {
   return bounces;
 }
 
-/**
- * Predicts exact piecewise linear multi-bounce trajectory of a bullet.
- * Returns array of segments: { x0, y0, x1, y1, t0, t1, dx, dy, bounceIndex }
- */
 export function simulateBulletPath(ox, oy, vx, vy, maxTime, walls, maxBounces = 7) {
   const segments = [];
   let x = ox;
@@ -479,9 +440,6 @@ export function simulateBulletPath(ox, oy, vx, vy, maxTime, walls, maxBounces = 
   return segments;
 }
 
-/**
- * Helper: point at time `queryT` along a predicted segment list, or null if outside range.
- */
 export function samplePathAtTime(segments, queryT) {
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i];

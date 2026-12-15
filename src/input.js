@@ -1,6 +1,9 @@
 /**
- * Handles Dynamic Floating Virtual Joystick (touch/pointer),
- * tactile Fire button, and Keyboard fallback (WASD/Arrows + Space/J).
+ * Handles Dynamic-Center Stationary-Base Virtual Joystick:
+ * - On pointerdown anywhere in joystickZone, the joystick center anchors at that exact touch point.
+ * - During pointermove, the joystick base stays stationary (does NOT move/follow the finger);
+ *   only the inner knob moves within maxRadius.
+ * - Also supports tactile Fire button and Keyboard fallback (WASD/Arrows + Space/J).
  */
 export class InputController {
   constructor({ joystickZone, joystickBase, joystickKnob, joystickHint, fireButton, onFire, onReset, onInteract }) {
@@ -18,20 +21,31 @@ export class InputController {
     this.originX = 0;
     this.originY = 0;
     this.touchVec = { x: 0, y: 0 };
+    this.disabled = false;
 
     this.keys = new Set();
     this._bindEvents();
   }
 
+  setDisabled(val) {
+    this.disabled = Boolean(val);
+    if (this.disabled) {
+      this.activePointerId = null;
+      this.touchVec = { x: 0, y: 0 };
+      this.joystickBase.classList.add('hidden');
+      this.joystickHint.classList.remove('faded');
+    }
+  }
+
   _bindEvents() {
-    // Floating virtual joystick: anchors wherever the user touches inside joystickZone
     this.joystickZone.addEventListener('pointerdown', (e) => {
-      if (this.activePointerId !== null) return;
+      if (this.disabled || this.activePointerId !== null) return;
       e.preventDefault();
       this.onInteract?.();
       this.activePointerId = e.pointerId;
       this.joystickZone.setPointerCapture(e.pointerId);
 
+      // Anchor joystick center at the exact touchdown point
       const rect = this.joystickZone.getBoundingClientRect();
       this.originX = e.clientX - rect.left;
       this.originY = e.clientY - rect.top;
@@ -45,27 +59,21 @@ export class InputController {
     });
 
     this.joystickZone.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== this.activePointerId) return;
+      if (this.disabled || e.pointerId !== this.activePointerId) return;
       e.preventDefault();
       const rect = this.joystickZone.getBoundingClientRect();
       const curX = e.clientX - rect.left;
       const curY = e.clientY - rect.top;
 
+      // Base stays stationary at (originX, originY); clamp knob within maxRadius
       let dx = curX - this.originX;
       let dy = curY - this.originY;
       const dist = Math.hypot(dx, dy);
 
       if (dist > this.maxRadius) {
-        // Floating follow: gently drag origin if user pushes far past radius
-        const excess = dist - this.maxRadius;
-        const ux = dx / dist;
-        const uy = dy / dist;
-        this.originX = Math.max(24, Math.min(rect.width - 24, this.originX + ux * excess * 0.45));
-        this.originY = Math.max(24, Math.min(rect.height - 24, this.originY + uy * excess * 0.45));
-        this.joystickBase.style.left = `${this.originX}px`;
-        this.joystickBase.style.top = `${this.originY}px`;
-        dx = ux * this.maxRadius;
-        dy = uy * this.maxRadius;
+        const scale = this.maxRadius / dist;
+        dx *= scale;
+        dy *= scale;
       }
 
       this.joystickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0px)`;
@@ -87,8 +95,8 @@ export class InputController {
     this.joystickZone.addEventListener('pointerup', endJoystick);
     this.joystickZone.addEventListener('pointercancel', endJoystick);
 
-    // Fire button: fires immediately on pointerdown (zero fire-interval limit)
     this.fireButton.addEventListener('pointerdown', (e) => {
+      if (this.disabled) return;
       e.preventDefault();
       this.onInteract?.();
       this.fireButton.classList.add('pressed');
@@ -102,7 +110,6 @@ export class InputController {
     this.fireButton.addEventListener('pointercancel', releaseFire);
     this.fireButton.addEventListener('pointerleave', releaseFire);
 
-    // Keyboard fallback for desktop / tablet keyboard users
     window.addEventListener('keydown', (e) => {
       const code = e.code;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
@@ -110,13 +117,15 @@ export class InputController {
       }
       this.onInteract?.();
 
+      if (code === 'KeyR' && !e.repeat) {
+        this.onReset?.();
+        return;
+      }
+      if (this.disabled) return;
+
       if ((code === 'Space' || code === 'KeyJ' || code === 'Enter') && !e.repeat) {
         this.fireButton.classList.add('pressed');
         this.onFire?.();
-        return;
-      }
-      if (code === 'KeyR' && !e.repeat) {
-        this.onReset?.();
         return;
       }
       this.keys.add(code);
@@ -140,6 +149,7 @@ export class InputController {
   }
 
   getMoveVector() {
+    if (this.disabled) return { x: 0, y: 0 };
     if (this.activePointerId !== null) {
       return this.touchVec;
     }

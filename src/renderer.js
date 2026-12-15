@@ -39,7 +39,6 @@ export class ArenaRenderer {
     ctx.save();
     ctx.scale(scaleX, scaleY);
 
-    // Subtle screen shake on hit
     if (state.shake > 0.05) {
       const sx = (Math.random() - 0.5) * state.shake * 8;
       const sy = (Math.random() - 0.5) * state.shake * 8;
@@ -66,7 +65,6 @@ export class ArenaRenderer {
     }
     ctx.stroke();
 
-    // Subtle corner alignment dots at cell intersections
     ctx.fillStyle = 'rgba(24, 26, 31, 0.08)';
     for (let r = 1; r < MAZE_ROWS; r++) {
       for (let c = 1; c < MAZE_COLS; c++) {
@@ -76,24 +74,25 @@ export class ArenaRenderer {
       }
     }
 
-    // 2. Tank tread marks on floor
+    // 2. Tank tread marks
     this._drawTreadMarks(ctx, state.treadMarks);
 
-    // 3. Maze walls with clean architectural shadow & bevel
+    // 3. Maze walls
     this._drawWalls(ctx, state.maze.walls);
 
-    // 4. Bullet trajectory trails & pointed shells
+    // 4. Bullet trails & pointed shells
     this._drawBullets(ctx, state.bullets);
 
-    // 5. Tanks
-    if (state.player.hp > 0) {
-      this._drawTank(ctx, state.player, COLORS.player);
-    }
-    if (state.ai.hp > 0) {
-      this._drawTank(ctx, state.ai, COLORS.ai);
+    // 5. All living tanks
+    const showLabels = state.tanks.length > 2;
+    for (let i = 0; i < state.tanks.length; i++) {
+      const t = state.tanks[i];
+      if (t.hp > 0) {
+        this._drawTank(ctx, t, t.palette || COLORS.player, showLabels);
+      }
     }
 
-    // 6. Modern geometric particles (bounce sparks, hit bursts)
+    // 6. Particles
     this._drawParticles(ctx, state.particles);
 
     ctx.restore();
@@ -116,7 +115,6 @@ export class ArenaRenderer {
   }
 
   _drawWalls(ctx, walls) {
-    // Soft directional architectural shadow pass
     ctx.fillStyle = COLORS.wallShadow;
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -125,7 +123,6 @@ export class ArenaRenderer {
       ctx.fill();
     }
 
-    // Main matte wall bodies
     ctx.fillStyle = COLORS.wallFill;
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -137,7 +134,6 @@ export class ArenaRenderer {
       }
     }
 
-    // Subtle architectural top-edge chamfer highlight
     ctx.fillStyle = COLORS.wallTop;
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -151,23 +147,24 @@ export class ArenaRenderer {
     }
   }
 
-  _drawTank(ctx, tank, palette) {
+  _drawTank(ctx, tank, palette, showLabel) {
     ctx.save();
     ctx.translate(tank.x, tank.y);
 
-    // Subtle reload progress ring around tank when reloading (< 3 ammo)
-    if (tank.ammo < MAX_AMMO) {
+    // Reload progress ring (only when not infinite ammo & reloading)
+    if (!tank.infiniteAmmo && tank.ammo < MAX_AMMO) {
       const progress = Math.min(1, tank.reloadTimer / RELOAD_TIME);
       ctx.beginPath();
       ctx.arc(0, 0, TANK_RADIUS + 8.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
       ctx.strokeStyle = palette.body;
-      ctx.globalAlpha = 0.32;
+      ctx.globalAlpha = 0.34;
       ctx.lineWidth = 2.2;
       ctx.lineCap = 'round';
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
 
+    ctx.save();
     ctx.rotate(tank.angle);
 
     // Ground drop shadow
@@ -178,51 +175,57 @@ export class ArenaRenderer {
     ctx.fill();
     ctx.restore();
 
-    // Left & Right Tracks with animated tread segments
+    // Left & Right Tracks
     this._drawSingleTrack(ctx, -16, -15, 32, 6.5, tank.leftTrackPos);
     this._drawSingleTrack(ctx, -16, 8.5, 32, 6.5, tank.rightTrackPos);
 
-    // Tank Hull (chamfered modern rectangle)
+    // Hull
     const hullFill = tank.hitFlash > 0 ? '#FFFFFF' : palette.body;
     ctx.fillStyle = hullFill;
     this._roundRect(ctx, -14.5, -10.5, 29, 21, 5);
     ctx.fill();
 
-    // Hull subtle border & front direction indicator notch
     ctx.strokeStyle = palette.bodyDark;
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Rear engine louvers (subtle architectural detail)
     ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
     ctx.fillRect(-11.5, -6, 2, 12);
     ctx.fillRect(-8.5, -6, 2, 12);
 
-    // Cannon Barrel (fixed to hull direction, kicks back on fire)
+    // Barrel
     const recoil = tank.recoilVisual;
     const barrelLen = TANK_MUZZLE_LENGTH - 3 - recoil;
     ctx.fillStyle = palette.turret;
     this._roundRect(ctx, 2 - recoil, -3.1, barrelLen, 6.2, 2.2);
     ctx.fill();
 
-    // Muzzle tip accent
     ctx.fillStyle = COLORS.trackDark;
     this._roundRect(ctx, 2 - recoil + barrelLen - 3.5, -3.6, 4.2, 7.2, 1.5);
     ctx.fill();
 
-    // Modern circular turret cap
+    // Turret cap
     ctx.beginPath();
     ctx.arc(-1, 0, 8.2, 0, Math.PI * 2);
     ctx.fillStyle = tank.hitFlash > 0 ? '#FFFFFF' : palette.bodyDark;
     ctx.fill();
 
-    // Inner hatch specular ring
     ctx.beginPath();
     ctx.arc(-1.8, 0, 4.2, 0, Math.PI * 2);
     ctx.fillStyle = palette.accent;
     ctx.globalAlpha = 0.85;
     ctx.fill();
     ctx.globalAlpha = 1;
+
+    ctx.restore();
+
+    // Compact overhead HP pips + label when >2 tanks or in brawl
+    if (showLabel) {
+      ctx.font = '700 9px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(24, 26, 31, 0.72)';
+      ctx.fillText(tank.label, 0, -23);
+    }
 
     ctx.restore();
   }
@@ -233,7 +236,6 @@ export class ArenaRenderer {
     this._roundRect(ctx, x, y, w, h, 2.5);
     ctx.fill();
 
-    // Clip tread grooves inside track
     ctx.beginPath();
     this._roundRect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 2);
     ctx.clip();
@@ -250,11 +252,10 @@ export class ArenaRenderer {
   _drawBullets(ctx, bullets) {
     for (let i = 0; i < bullets.length; i++) {
       const b = bullets[i];
-      const palette = b.owner === 'player' ? COLORS.player : COLORS.ai;
+      const palette = b.palette || COLORS.player;
       const rem = b.lifetime - b.age;
       const fadeAlpha = rem < 1.2 ? Math.max(0.15, rem / 1.2) : 1;
 
-      // 1. Crisp tapered trajectory trail
       const trail = b.trail;
       if (trail.length >= 2) {
         ctx.save();
@@ -270,7 +271,6 @@ export class ArenaRenderer {
           ctx.lineWidth = 1.2 + frac * 3.8;
           ctx.stroke();
         }
-        // Connect last trail sample to current bullet position
         const last = trail[trail.length - 1];
         ctx.beginPath();
         ctx.moveTo(last.x, last.y);
@@ -282,14 +282,12 @@ export class ArenaRenderer {
         ctx.restore();
       }
 
-      // 2. Pointed / Ogive Warhead Shell (尖頭砲彈)
       const angle = Math.atan2(b.vy, b.vx);
       ctx.save();
       ctx.globalAlpha = fadeAlpha;
       ctx.translate(b.x, b.y);
       ctx.rotate(angle);
 
-      // Subtle shadow
       ctx.save();
       ctx.translate(1.2, 1.8);
       ctx.beginPath();
@@ -303,18 +301,16 @@ export class ArenaRenderer {
       ctx.fill();
       ctx.restore();
 
-      // Main pointed shell body
       ctx.beginPath();
-      ctx.moveTo(9.5, 0); // sharp pointed nose
+      ctx.moveTo(9.5, 0);
       ctx.quadraticCurveTo(3.5, -4.4, -5.8, -3.6);
-      ctx.lineTo(-7.2, 0); // tapered tail base
+      ctx.lineTo(-7.2, 0);
       ctx.lineTo(-5.8, 3.6);
       ctx.quadraticCurveTo(3.5, 4.4, 9.5, 0);
       ctx.closePath();
       ctx.fillStyle = palette.bullet;
       ctx.fill();
 
-      // Crisp metallic tip highlight
       ctx.beginPath();
       ctx.moveTo(7.4, 0);
       ctx.quadraticCurveTo(2.5, -1.9, -2.5, -1.4);

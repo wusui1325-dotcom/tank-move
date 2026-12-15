@@ -7,87 +7,103 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>TANK MOVE — 2D 迷宮坦克對決</title>
-  <meta name="description" content="純現代極簡風格 2D 豎屏迷宮坦克對決：真實履帶物理、無限反彈尖頭砲彈、與絕對公平的超高難度演算法 AI。" />
+  <meta name="description" content="純現代極簡風格 2D 豎屏迷宮坦克對決：真實履帶物理、無限反彈尖頭砲彈、多 AI 混戰、AI 互毆觀戰與全球排行榜。" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div id="app" class="app-shell">
     <!-- Top HUD -->
     <header class="hud-bar" aria-label="對戰狀態列">
-      <div class="hud-side hud-player">
+      <div class="hud-side hud-player" id="hud-left">
         <div class="hud-identity">
-          <span class="dot dot-player"></span>
-          <span class="hud-label">YOU</span>
+          <span class="dot dot-player" id="hud-left-dot"></span>
+          <span class="hud-label" id="hud-left-label">YOU</span>
         </div>
         <div class="hp-row" id="player-hp" aria-label="玩家生命值">
           <span class="hp-pip active"></span>
           <span class="hp-pip active"></span>
           <span class="hp-pip active"></span>
         </div>
-        <div class="ammo-block">
+        <div class="ammo-block" id="player-ammo-block">
           <div class="ammo-row" id="player-ammo" aria-label="玩家彈藥">
             <span class="ammo-pip filled"></span>
             <span class="ammo-pip filled"></span>
             <span class="ammo-pip filled"></span>
           </div>
-          <div class="reload-track" aria-hidden="true">
+          <span class="inf-badge hidden" id="player-inf-badge">∞ 無限</span>
+          <div class="reload-track" id="player-reload-track" aria-hidden="true">
             <div class="reload-fill player-fill" id="player-reload-bar"></div>
           </div>
         </div>
       </div>
 
       <div class="hud-center">
-        <div class="score-pill" aria-label="比分">
+        <div class="score-pill" id="score-pill" aria-label="比分">
           <span id="score-player" class="score-num score-player">0</span>
           <span class="score-sep">:</span>
           <span id="score-ai" class="score-num score-ai">0</span>
         </div>
         <div class="hud-actions">
+          <button type="button" id="btn-config" class="icon-btn" title="模式與設定" aria-label="模式與設定">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          </button>
+          <button type="button" id="btn-leaderboard" class="icon-btn" title="排行榜" aria-label="排行榜">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+          </button>
           <button type="button" id="btn-new-maze" class="icon-btn" title="新迷宮 (R)" aria-label="換新迷宮">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           </button>
           <button type="button" id="btn-sound" class="icon-btn" title="音效開關" aria-label="音效開關" aria-pressed="true">
-            <svg id="icon-sound-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-            <svg id="icon-sound-off" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
+            <svg id="icon-sound-on" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            <svg id="icon-sound-off" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
           </button>
           <button type="button" id="btn-help" class="icon-btn" title="規則與操作" aria-label="規則與操作">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           </button>
         </div>
       </div>
 
-      <div class="hud-side hud-ai">
+      <div class="hud-side hud-ai" id="hud-right">
         <div class="hud-identity">
-          <span class="hud-label">AI</span>
-          <span class="dot dot-ai"></span>
+          <span class="hud-label" id="hud-right-label">AI</span>
+          <span class="dot dot-ai" id="hud-right-dot"></span>
         </div>
-        <div class="hp-row" id="ai-hp" aria-label="AI 生命值">
-          <span class="hp-pip active"></span>
-          <span class="hp-pip active"></span>
-          <span class="hp-pip active"></span>
+        <!-- Single AI detail -->
+        <div id="single-ai-hud">
+          <div class="hp-row" id="ai-hp" aria-label="AI 生命值">
+            <span class="hp-pip active"></span>
+            <span class="hp-pip active"></span>
+            <span class="hp-pip active"></span>
+          </div>
+          <div class="ammo-block">
+            <div class="ammo-row" id="ai-ammo" aria-label="AI 彈藥">
+              <span class="ammo-pip filled"></span>
+              <span class="ammo-pip filled"></span>
+              <span class="ammo-pip filled"></span>
+            </div>
+            <span class="inf-badge hidden" id="ai-inf-badge">∞ 無限</span>
+            <div class="reload-track" id="ai-reload-track" aria-hidden="true">
+              <div class="reload-fill ai-fill" id="ai-reload-bar"></div>
+            </div>
+          </div>
         </div>
-        <div class="ammo-block">
-          <div class="ammo-row" id="ai-ammo" aria-label="AI 彈藥">
-            <span class="ammo-pip filled"></span>
-            <span class="ammo-pip filled"></span>
-            <span class="ammo-pip filled"></span>
-          </div>
-          <div class="reload-track" aria-hidden="true">
-            <div class="reload-fill ai-fill" id="ai-reload-bar"></div>
-          </div>
+        <!-- Multi AI summary -->
+        <div id="multi-ai-hud" class="multi-ai-hud hidden">
+          <span class="multi-ai-count" id="multi-ai-count">存活 3 / 3</span>
+          <div class="multi-ai-dots" id="multi-ai-dots"></div>
         </div>
       </div>
     </header>
 
     <!-- Main Stage + Controls Container -->
-    <main class="play-area">
-      <!-- Desktop / Landscape Left Flank Joystick (or bottom-left in portrait) -->
-      <section class="control-zone joystick-zone" id="joystick-zone" aria-label="隨動移動搖桿區域">
+    <main class="play-area" id="play-area">
+      <!-- Joystick Zone -->
+      <section class="control-zone joystick-zone" id="joystick-zone" aria-label="中心隨動搖桿區域">
         <div class="joystick-hint" id="joystick-hint">
           <div class="hint-ring">
             <div class="hint-knob"></div>
           </div>
-          <span>拖曳移動</span>
+          <span>觸控錨定移動</span>
         </div>
         <div class="joystick-base hidden" id="joystick-base">
           <div class="joystick-knob" id="joystick-knob"></div>
@@ -99,28 +115,92 @@
         <div class="arena-frame" id="arena-frame">
           <canvas id="game-canvas" width="600" height="800"></canvas>
 
-          <!-- Start / Round Result Overlay -->
+          <!-- Start / Config / Round Result Overlay -->
           <div id="overlay" class="overlay">
             <div class="overlay-card">
               <div class="overlay-eyebrow" id="overlay-eyebrow">TANK MOVE</div>
               <h1 class="overlay-title" id="overlay-title">迷宮坦克對決</h1>
               <p class="overlay-desc" id="overlay-desc">
-                3:4 迷宮場地 · 真實履帶物理 · 3 發彈藥 5 秒回滿 · 無限反彈尖頭砲彈 · 絕對公平的演算法 AI
+                3:4 迷宮場地 · 真實履帶物理 · 反彈尖頭砲彈 · 演算法 AI
               </p>
+
               <div class="overlay-stats hidden" id="overlay-stats">
                 <div class="stat-chip">
                   <span class="stat-k">本局耗時</span>
                   <span class="stat-v" id="stat-time">0.0s</span>
                 </div>
                 <div class="stat-chip">
-                  <span class="stat-k">雙方發射</span>
+                  <span class="stat-k" id="stat-detail-label">擊毀 / 發射</span>
                   <span class="stat-v" id="stat-shots">0 / 0</span>
                 </div>
               </div>
+
+              <!-- Match Configuration Panel -->
+              <div class="config-panel">
+                <div class="mode-tabs" role="tablist" aria-label="對戰模式">
+                  <button type="button" class="mode-tab active" data-mode="vs" id="tab-mode-vs">玩家對戰</button>
+                  <button type="button" class="mode-tab" data-mode="brawl" id="tab-mode-brawl">AI 互毆</button>
+                </div>
+
+                <div class="config-row">
+                  <span class="config-label">AI 數量</span>
+                  <div class="stepper">
+                    <button type="button" class="step-btn" id="btn-ai-dec" aria-label="減少 AI">−</button>
+                    <span class="step-val" id="val-ai-count">1</span>
+                    <button type="button" class="step-btn" id="btn-ai-inc" aria-label="增加 AI">+</button>
+                  </div>
+                </div>
+
+                <div class="config-row" id="row-player-inf">
+                  <span class="config-label">玩家無限子彈</span>
+                  <button type="button" class="toggle-pill" id="toggle-player-inf" aria-pressed="false">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+
+                <div class="config-row">
+                  <span class="config-label">AI 無限子彈</span>
+                  <button type="button" class="toggle-pill" id="toggle-ai-inf" aria-pressed="false">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+              </div>
+
               <div class="overlay-buttons">
                 <button type="button" id="btn-primary" class="btn-primary">開始對戰</button>
-                <button type="button" id="btn-secondary" class="btn-secondary hidden">同場再戰</button>
+                <div class="secondary-row">
+                  <button type="button" id="btn-secondary" class="btn-secondary hidden">同場再戰</button>
+                  <button type="button" id="btn-overlay-lb" class="btn-secondary">排行榜</button>
+                </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Leaderboard Modal -->
+          <div id="lb-modal" class="overlay hidden">
+            <div class="overlay-card lb-card">
+              <div class="modal-header">
+                <div>
+                  <div class="overlay-eyebrow" style="text-align:left;margin-bottom:2px;">LEADERBOARD</div>
+                  <h2 class="overlay-title" style="font-size:1.2rem;margin:0;text-align:left;">戰績排行榜</h2>
+                </div>
+                <button type="button" id="btn-close-lb" class="icon-btn" aria-label="關閉排行榜">✕</button>
+              </div>
+
+              <div class="name-bar">
+                <input type="text" id="input-player-name" maxlength="16" placeholder="輸入玩家暱稱" aria-label="玩家暱稱" />
+                <button type="button" id="btn-save-name" class="btn-mini">儲存</button>
+              </div>
+
+              <div class="mode-tabs" style="margin-bottom:10px;">
+                <button type="button" class="mode-tab active" id="tab-lb-standard">標準公平榜</button>
+                <button type="button" class="mode-tab" id="tab-lb-infinite">無限火力榜</button>
+              </div>
+
+              <div class="lb-list-wrap" id="lb-list-wrap">
+                <div class="lb-empty">載入中...</div>
+              </div>
+              <div class="lb-source-note" id="lb-source-note"></div>
             </div>
           </div>
 
@@ -130,12 +210,11 @@
               <div class="overlay-eyebrow">規則與操作</div>
               <h2 class="overlay-title" style="font-size:1.25rem;">公平對戰說明</h2>
               <ul class="help-list">
-                <li><strong>隨動搖桿</strong>：於左側區域任意位置按住拖曳即可控制履帶移動；砲管永遠朝向車體移動方向。</li>
-                <li><strong>彈藥與裝填</strong>：最多 3 發，開砲無間隔限制；一旦不滿 3 發即自動計時 5 秒並一次回滿，打空需等待裝填完成。</li>
-                <li><strong>尖頭砲彈</strong>：速度比坦克滿速快 30%，可無限反彈，存在 10 秒；反彈後對雙方皆具傷害。</li>
-                <li><strong>生命值</strong>：雙方各 3 滴血，命中扣 1 血。</li>
-                <li><strong>超高難度 AI</strong>：與玩家共用完全相同的物理與彈藥規則（絕不作弊），即時預測多段反彈軌跡、進行動態閃避並計算反彈射擊角度。</li>
-                <li><strong>鍵盤支援</strong>：WASD / 方向鍵移動，空白鍵或 J 開砲，R 重開新迷宮。</li>
+                <li><strong>中心點隨動搖桿</strong>：於左側區域觸控位置錨定中心點，拖曳過程中搖桿底座固定不位移，砲管朝向移動方向。</li>
+                <li><strong>彈藥與無限開關</strong>：標準規則為 3 發彈藥、不滿即 5 秒自動回滿；可在設定獨立開啟「玩家無限子彈」或「AI 無限子彈」。</li>
+                <li><strong>尖頭砲彈</strong>：速度比坦克極速快 30%，可無限反彈，存在 10 秒。</li>
+                <li><strong>多 AI 與 AI 互毆</strong>：可自由選擇 1–6 台 AI 圍剿對戰，或切換至「AI 互毆」觀戰多台演算法 AI 混戰。</li>
+                <li><strong>高階 AI 算法</strong>：與玩家共用完全相同物理參數（絕不作弊），具備反自殺式衝鋒風箏反擊、90 射線多段反彈求解與 MPC 閃避。</li>
               </ul>
               <button type="button" id="btn-close-help" class="btn-primary" style="width:100%;">知道了</button>
             </div>
@@ -155,6 +234,19 @@
             <span class="fire-ammo-text" id="fire-ammo-text">3 / 3</span>
           </div>
         </button>
+      </section>
+
+      <!-- Spectator Bar (shown only in AI Brawl mode) -->
+      <section class="control-zone spectator-zone hidden" id="spectator-zone" aria-label="AI 互毆觀戰控制台">
+        <div class="spectator-top">
+          <span class="spectator-badge">AI 互毆觀戰中</span>
+          <div class="spectator-btns">
+            <button type="button" id="btn-sim-speed" class="btn-mini">1x 速度</button>
+            <button type="button" id="btn-brawl-remaze" class="btn-mini">換圖重開</button>
+            <button type="button" id="btn-brawl-config" class="btn-mini btn-mini-dark">切換模式</button>
+          </div>
+        </div>
+        <div class="spectator-roster" id="spectator-roster"></div>
       </section>
     </main>
   </div>

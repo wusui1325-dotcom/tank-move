@@ -9,19 +9,14 @@ import {
 
 /**
  * Generates a dense 6x8 (3:4) braided labyrinth with many interior walls.
- * Every cell is guaranteed reachable, with controlled braiding (~20% dead-end/wall openings)
- * to create rich ricochet corridors and tactical flanking loops while preserving a true maze feel.
  */
 export function generateMaze() {
   const cols = MAZE_COLS;
   const rows = MAZE_ROWS;
 
-  // hWalls[r][c]: horizontal wall along top edge of cell (r, c), r in 0..rows, c in 0..cols-1
   const hWalls = Array.from({ length: rows + 1 }, () => Array(cols).fill(true));
-  // vWalls[r][c]: vertical wall along left edge of cell (r, c), r in 0..rows-1, c in 0..cols
   const vWalls = Array.from({ length: rows }, () => Array(cols + 1).fill(true));
 
-  // 1. Randomized DFS spanning tree (perfect maze)
   const visited = Array.from({ length: rows }, () => Array(cols).fill(false));
   const stack = [];
   const startR = Math.floor(Math.random() * rows);
@@ -60,8 +55,6 @@ export function generateMaze() {
     stack.push([nr, nc]);
   }
 
-  // 2. Selective braiding: open some dead ends and a few interior walls
-  // Keep ~78% of interior maze walls intact so it feels dense like a labyrinth!
   const openWallBetween = (r, c, d) => {
     if (d === 'N' && r > 0) hWalls[r][c] = false;
     if (d === 'S' && r < rows - 1) hWalls[r + 1][c] = false;
@@ -93,17 +86,14 @@ export function generateMaze() {
     }
   }
 
-  // Convert walls into merged AABB rectangles for clean rendering & fast collision
   const halfT = WALL_THICKNESS / 2;
   const walls = [];
 
-  // Outer perimeter walls (4 solid bars)
   walls.push({ x: 0, y: 0, w: ARENA_WIDTH, h: WALL_THICKNESS, outer: true });
   walls.push({ x: 0, y: ARENA_HEIGHT - WALL_THICKNESS, w: ARENA_WIDTH, h: WALL_THICKNESS, outer: true });
   walls.push({ x: 0, y: 0, w: WALL_THICKNESS, h: ARENA_HEIGHT, outer: true });
   walls.push({ x: ARENA_WIDTH - WALL_THICKNESS, y: 0, w: WALL_THICKNESS, h: ARENA_HEIGHT, outer: true });
 
-  // Merge contiguous interior horizontal walls
   for (let r = 1; r < rows; r++) {
     let c = 0;
     while (c < cols) {
@@ -126,7 +116,6 @@ export function generateMaze() {
     }
   }
 
-  // Merge contiguous interior vertical walls
   for (let c = 1; c < cols; c++) {
     let r = 0;
     while (r < rows) {
@@ -149,7 +138,6 @@ export function generateMaze() {
     }
   }
 
-  // Build adjacency list for fast BFS pathfinding
   const adj = Array.from({ length: rows }, () => Array.from({ length: cols }, () => []));
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -157,24 +145,6 @@ export function generateMaze() {
       if (r < rows - 1 && !hWalls[r + 1][c]) adj[r][c].push([r + 1, c]);
       if (c > 0 && !vWalls[r][c]) adj[r][c].push([r, c - 1]);
       if (c < cols - 1 && !vWalls[r][c + 1]) adj[r][c].push([r, c + 1]);
-    }
-  }
-
-  // Choose well-separated spawns: Player in bottom 2 rows, AI in top 2 rows
-  const playerCell = [rows - 1 - Math.floor(Math.random() * 2), Math.floor(Math.random() * cols)];
-  const distGrid = computeBfsDistances(adj, playerCell[0], playerCell[1]);
-
-  let bestAiCell = [0, Math.floor(cols / 2)];
-  let bestScore = -1;
-  for (let r = 0; r < 2; r++) {
-    for (let c = 0; c < cols; c++) {
-      const d = distGrid[r][c];
-      const degreeBonus = adj[r][c].length * 0.4;
-      const sc = d + degreeBonus + Math.random() * 1.2;
-      if (sc > bestScore) {
-        bestScore = sc;
-        bestAiCell = [r, c];
-      }
     }
   }
 
@@ -186,9 +156,59 @@ export function generateMaze() {
     vWalls,
     walls,
     adj,
-    playerSpawn: cellCenter(playerCell[0], playerCell[1]),
-    aiSpawn: cellCenter(bestAiCell[0], bestAiCell[1]),
   };
+}
+
+/**
+ * Picks `count` well-separated spawn points using farthest-point BFS sampling.
+ * If `anchorBottom` is true, the first spawn (player) is placed in the bottom 2 rows.
+ */
+export function pickSpawnPoints(maze, count, anchorBottom = true) {
+  const { rows, cols, adj } = maze;
+  const chosenCells = [];
+
+  if (anchorBottom) {
+    chosenCells.push([
+      rows - 1 - Math.floor(Math.random() * 2),
+      Math.floor(Math.random() * cols),
+    ]);
+  } else {
+    chosenCells.push([
+      Math.floor(Math.random() * rows),
+      Math.floor(Math.random() * cols),
+    ]);
+  }
+
+  while (chosenCells.length < count) {
+    // Compute minimum BFS distance to any already chosen cell
+    const minDist = Array.from({ length: rows }, () => Array(cols).fill(999));
+    for (const [sr, sc] of chosenCells) {
+      const dGrid = computeBfsDistances(adj, sr, sc);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (dGrid[r][c] < minDist[r][c]) {
+            minDist[r][c] = dGrid[r][c];
+          }
+        }
+      }
+    }
+
+    let bestCell = [0, 0];
+    let bestScore = -1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (chosenCells.some(([cr, cc]) => cr === r && cc === c)) continue;
+        const sc = minDist[r][c] + adj[r][c].length * 0.25 + Math.random() * 0.6;
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestCell = [r, c];
+        }
+      }
+    }
+    chosenCells.push(bestCell);
+  }
+
+  return chosenCells.map(([r, c]) => cellCenter(r, c));
 }
 
 export function cellCenter(r, c) {
