@@ -7,8 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>TANK MOVE — 2D 迷宮坦克對決</title>
-  <meta name="description" content="純現代極簡風格 2D 豎屏迷宮坦克對決：真實履帶物理、無限反彈尖頭砲彈、多 AI 混戰、AI 互毆觀戰與全球排行榜。" />
-  <link rel="stylesheet" href="./styles.css?v=20261215c" />
+  <meta name="description" content="純現代極簡風格 2D 豎屏迷宮坦克對決：真實履帶物理、無限反彈尖頭砲彈、多 AI 混戰、AI 互毆焦點視角、自動閃避高光錄製與全球排行榜。" />
+  <link rel="stylesheet" href="./styles.css?v=20261215d" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -115,6 +115,16 @@
         <div class="arena-frame" id="arena-frame">
           <canvas id="game-canvas" width="600" height="800"></canvas>
 
+          <!-- Focus Camera HUD Pill (AI Brawl) -->
+          <div id="focus-pill" class="focus-pill hidden">
+            <span class="focus-dot" id="focus-dot"></span>
+            <span class="focus-text" id="focus-text">焦點：AI-1</span>
+            <button type="button" id="btn-focus-exit" class="focus-exit-btn">全景</button>
+          </div>
+
+          <!-- Live Dodge Highlight Toast -->
+          <div id="dodge-toast" class="dodge-toast hidden" aria-live="polite"></div>
+
           <!-- Start / Config / Round Result Overlay -->
           <div id="overlay" class="overlay">
             <div class="overlay-card">
@@ -170,8 +180,44 @@
                 <button type="button" id="btn-primary" class="btn-primary">開始對戰</button>
                 <div class="secondary-row">
                   <button type="button" id="btn-secondary" class="btn-secondary hidden">同場再戰</button>
+                  <button type="button" id="btn-overlay-hl" class="btn-secondary hidden">閃避高光</button>
                   <button type="button" id="btn-overlay-lb" class="btn-secondary">排行榜</button>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Highlights Modal (Dodge Replays & Downloads) -->
+          <div id="highlights-modal" class="overlay hidden">
+            <div class="overlay-card hl-card">
+              <div class="modal-header">
+                <div>
+                  <div class="overlay-eyebrow" style="text-align:left;margin-bottom:2px;">DODGE HIGHLIGHTS</div>
+                  <h2 class="overlay-title" style="font-size:1.2rem;margin:0;text-align:left;">閃避高光時刻</h2>
+                </div>
+                <div class="hl-header-actions">
+                  <button type="button" id="btn-clear-hl" class="btn-mini">清空</button>
+                  <button type="button" id="btn-close-hl" class="icon-btn" aria-label="關閉高光列表">✕</button>
+                </div>
+              </div>
+
+              <!-- Inline Replay Player -->
+              <div id="hl-player" class="hl-player hidden">
+                <div class="hl-player-stage">
+                  <canvas id="hl-replay-canvas" width="360" height="480"></canvas>
+                </div>
+                <div class="hl-player-meta" id="hl-player-meta"></div>
+                <div class="hl-player-controls">
+                  <button type="button" id="btn-hl-back" class="btn-mini">返回列表</button>
+                  <button type="button" id="btn-hl-slow" class="btn-mini">0.5x 慢動作</button>
+                  <button type="button" id="btn-hl-dl-video" class="btn-mini btn-mini-dark">下載影片</button>
+                  <button type="button" id="btn-hl-dl-png" class="btn-mini">存圖</button>
+                </div>
+              </div>
+
+              <!-- Highlights List -->
+              <div id="hl-list" class="hl-list">
+                <div class="lb-empty">尚無閃避高光紀錄，AI 互毆中會自動捕捉極限擦彈與連續閃避！</div>
               </div>
             </div>
           </div>
@@ -212,9 +258,9 @@
               <ul class="help-list">
                 <li><strong>中心點隨動搖桿</strong>：於左側區域觸控位置錨定中心點，拖曳過程中搖桿底座固定不位移，砲管朝向移動方向。</li>
                 <li><strong>彈藥與無限開關</strong>：標準規則為 3 發彈藥、不滿即 5 秒自動回滿；可在設定獨立開啟「玩家無限子彈」或「AI 無限子彈」。</li>
-                <li><strong>尖頭砲彈</strong>：速度比坦克極速快 30%，可無限反彈，存在 10 秒。</li>
-                <li><strong>多 AI 與 AI 互毆</strong>：可自由選擇 1–6 台 AI 圍剿對戰，或切換至「AI 互毆」觀戰多台演算法 AI 混戰。</li>
-                <li><strong>高階 AI 算法</strong>：與玩家共用完全相同物理參數（絕不作弊），具備反自殺式衝鋒風箏反擊、90 射線多段反彈求解與 MPC 閃避。</li>
+                <li><strong>AI 互毆與焦點視角</strong>：點擊下方 AI 名單或畫面中的 AI 坦克，即可將鏡頭焦點鎖定在該 AI 身上近距離追蹤；再次點擊或按「全景」恢復全場視角。</li>
+                <li><strong>自動閃避高光與下載</strong>：AI 互毆期間會自動捕捉極限擦彈與連續閃避，點擊「高光」可慢動作重播並選擇下載影片或圖片。</li>
+                <li><strong>進階躲避算法</strong>：與玩家共用完全相同物理參數（絕不作弊），採用連續掃描碰撞檢測、雙階段交叉火力穿插閃避與砲口預判走位。</li>
               </ul>
               <button type="button" id="btn-close-help" class="btn-primary" style="width:100%;">知道了</button>
             </div>
@@ -239,7 +285,9 @@
       <!-- Spectator Bar (shown only in AI Brawl mode) -->
       <section class="control-zone spectator-zone hidden" id="spectator-zone" aria-label="AI 互毆觀戰控制台">
         <div class="spectator-top">
-          <span class="spectator-badge">AI 互毆觀戰中</span>
+          <button type="button" id="btn-highlights" class="btn-mini btn-hl-trigger">
+            高光 <span class="hl-count-badge" id="hl-count-badge">0</span>
+          </button>
           <div class="spectator-btns">
             <button type="button" id="btn-sim-speed" class="btn-mini">1x 速度</button>
             <button type="button" id="btn-brawl-remaze" class="btn-mini">換圖重開</button>
@@ -251,6 +299,6 @@
     </main>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261215c"></script>
+  <script type="module" src="./src/main.js?v=20261215d"></script>
 </body>
 </html>

@@ -6,24 +6,26 @@ import {
   TANK_MUZZLE_LENGTH,
   ARENA_WIDTH,
   ARENA_HEIGHT,
-} from './constants.js?v=20261215c';
+} from './constants.js?v=20261215d';
 import {
   wrapAngle,
   stepTankPhysics,
   simulateBulletPath,
   samplePathAtTime,
   raycastWalls,
-} from './physics.js?v=20261215c';
-import { posToCell, cellCenter, findShortestPath, computeBfsDistances } from './maze.js?v=20261215c';
+} from './physics.js?v=20261215d';
+import { posToCell, cellCenter, findShortestPath, computeBfsDistances } from './maze.js?v=20261215d';
 
 /**
- * Upgraded Ultra-High Difficulty Fair Algorithmic AI:
- * - Multi-opponent awareness (supports 1vN and AI-vs-AI Brawl).
- * - Anti-Suicidal-Rush Kiting & Punish: detects charging enemies, maintains kiting
- *   spacing along open escape corridors (never cornered), and pre-aims intercept shots.
+ * Ultra-High Difficulty Fair Algorithmic AI (v3 Evasion Upgrade):
+ * - 100% fair: identical tracked-vehicle physics, speed, ammo, and cooldowns.
+ * - Continuous swept segment-vs-trajectory clearance (zero bullet tunneling).
+ * - Threat-adaptive MPC/DWA evasion: 16-dir + half-speed + perpendicular sidesteps
+ *   + reverse-gear brake + neutral-steer pivots.
+ * - 2-stage split-maneuver weave solver when single-control paths are trapped by crossfire.
+ * - Predictive enemy muzzle corridor avoidance (juking before an aimed enemy fires).
+ * - Anti-Suicidal-Rush kiting toward high-degree intersections + intercept punish shots.
  * - 90-ray multi-bounce ricochet solver + 0.35-deg local refinement (up to 6 bounces).
- * - 27-candidate MPC/DWA real-physics bullet evasion rollout.
- * - Cover-seeking when reloading at 0 ammo (unless infiniteAmmo is enabled).
  */
 export class TankAI {
   constructor() {
@@ -33,6 +35,7 @@ export class TankAI {
     this.pathCache = [];
     this.pathTimer = 0;
     this.fireHoldCooldown = 0;
+    this.isEvading = false;
   }
 
   reset() {
@@ -42,10 +45,11 @@ export class TankAI {
     this.pathCache = [];
     this.pathTimer = 0;
     this.fireHoldCooldown = 0;
+    this.isEvading = false;
   }
 
   /**
-   * Computes fair control input { jx, jy, fire } for `ai` against all other living tanks.
+   * Computes fair control input { jx, jy, fire, evading } for `ai` against all other living tanks.
    */
   decide(ai, allTanks, bullets, maze, dt) {
     const enemies = [];
@@ -55,7 +59,8 @@ export class TankAI {
     }
 
     if (ai.hp <= 0 || enemies.length === 0) {
-      return { jx: 0, jy: 0, fire: false };
+      this.isEvading = false;
+      return { jx: 0, jy: 0, fire: false, evading: false };
     }
 
     const walls = maze.walls;
@@ -65,9 +70,10 @@ export class TankAI {
     if (this.fireHoldCooldown > 0) this.fireHoldCooldown -= dt;
 
     // ---------------------------------------------------------
-    // 1. Detect Suicidal Rushers & Pick Primary Target
+    // 1. Detect Suicidal Rushers, Muzzle Threats & Pick Primary Target
     // ---------------------------------------------------------
     const rushers = [];
+    const muzzleThreats = [];
     let primaryEnemy = enemies[0];
     let bestTargetScore = -Infinity;
 
@@ -80,25 +86,44 @@ export class TankAI {
       const uy = dy / dist;
       const closingSpeed = e.vx * ux + e.vy * uy;
 
-      // Suicidal rush detection: high closing velocity at close/medium range
       const isRushing =
         (closingSpeed > 90 && dist < 250) ||
         (closingSpeed > 40 && dist < 135) ||
         dist < 85;
 
-      if (isRushing) {
+      let hasLos = false;
+      if (isRushing || dist < 340) {
         const losBlocked = raycastWalls(e.x, e.y, ux, uy, dist, walls, 2);
+        hasLos = !losBlocked;
+      }
+
+      if (isRushing) {
         rushers.push({
           enemy: e,
           dist,
           closingSpeed,
-          hasLos: !losBlocked,
-          ux, // direction from enemy -> AI (escape vector)
+          hasLos,
+          ux,
           uy,
         });
       }
 
-      // Target priority: rushers > close low-HP enemies > nearest
+      // Predictive enemy muzzle corridor threat: enemy has ammo, clear LOS, and barrel pointed near AI
+      if (hasLos && (e.infiniteAmmo || e.ammo > 0) && dist < 340) {
+        const angleToAi = Math.atan2(dy, dx);
+        const aimErr = Math.abs(wrapAngle(angleToAi - e.angle));
+        if (aimErr < 0.34) {
+          muzzleThreats.push({
+            x: e.x,
+            y: e.y,
+            dirX: Math.cos(e.angle),
+            dirY: Math.sin(e.angle),
+            dist,
+            aimErr,
+          });
+        }
+      }
+
       let tScore = -dist;
       if (e.hp === 1) tScore += 110;
       if (isRushing) tScore += 160;
@@ -112,7 +137,7 @@ export class TankAI {
     const activeRusher = rushers.length > 0 ? rushers[0] : null;
 
     // ---------------------------------------------------------
-    // 2. Predict all live bullets' multi-bounce trajectories
+    // 2. Predict live bullets' multi-bounce trajectories
     // ---------------------------------------------------------
     const predictedBullets = [];
     let urgentThreat = false;
@@ -121,7 +146,7 @@ export class TankAI {
     for (let i = 0; i < bullets.length; i++) {
       const b = bullets[i];
       const remLife = Math.max(0, b.lifetime - b.age);
-      const horizon = Math.min(remLife, 3.0);
+      const horizon = Math.min(remLife, 3.2);
       if (horizon <= 0.02) continue;
 
       const segs = simulateBulletPath(b.x, b.y, b.vx, b.vy, horizon, walls, 6);
@@ -129,34 +154,53 @@ export class TankAI {
 
       let minDistToAi = Infinity;
       let earliestThreatT = Infinity;
+      let threatDirX = b.vx / BULLET_SPEED;
+      let threatDirY = b.vy / BULLET_SPEED;
+
       for (let s = 0; s < segs.length; s++) {
         const seg = segs[s];
         if (seg.t1 < safeUntil) continue;
         const d = pointToSegmentDist(ai.x, ai.y, seg.x0, seg.y0, seg.x1, seg.y1);
         if (d < minDistToAi) {
           minDistToAi = d;
-          earliestThreatT = Math.max(safeUntil, seg.t0);
+          const segLen = Math.hypot(seg.x1 - seg.x0, seg.y1 - seg.y0) || 1;
+          const proj = ((ai.x - seg.x0) * (seg.x1 - seg.x0) + (ai.y - seg.y0) * (seg.y1 - seg.y0)) / (segLen * segLen);
+          const u = Math.max(0, Math.min(1, proj));
+          earliestThreatT = Math.max(safeUntil, seg.t0 + u * (seg.t1 - seg.t0));
+          threatDirX = (seg.x1 - seg.x0) / segLen;
+          threatDirY = (seg.y1 - seg.y0) / segLen;
         }
       }
 
-      if (minDistToAi < TANK_RADIUS + BULLET_RADIUS + 72 && earliestThreatT < 2.2) {
-        const dScore = (TANK_RADIUS + BULLET_RADIUS + 72 - minDistToAi) / (earliestThreatT + 0.16);
+      if (minDistToAi < TANK_RADIUS + BULLET_RADIUS + 82 && earliestThreatT < 2.4) {
+        const dScore = (TANK_RADIUS + BULLET_RADIUS + 82 - minDistToAi) / (earliestThreatT + 0.14);
         if (dScore > highestDanger) highestDanger = dScore;
-        if (minDistToAi < TANK_RADIUS + BULLET_RADIUS + 50 && earliestThreatT < 1.7) {
+        if (minDistToAi < TANK_RADIUS + BULLET_RADIUS + 58 && earliestThreatT < 1.85) {
           urgentThreat = true;
         }
       }
 
-      predictedBullets.push({ bullet: b, segs, safeUntil, threatRank: minDistToAi + earliestThreatT * 90 });
+      predictedBullets.push({
+        bullet: b,
+        segs,
+        safeUntil,
+        minDistToAi,
+        earliestThreatT,
+        threatDirX,
+        threatDirY,
+        threatRank: minDistToAi + earliestThreatT * 85,
+      });
     }
 
-    if (predictedBullets.length > 10) {
+    if (predictedBullets.length > 1) {
       predictedBullets.sort((a, b) => a.threatRank - b.threatRank);
-      predictedBullets.length = 10;
+      if (predictedBullets.length > 12) {
+        predictedBullets.length = 12;
+      }
     }
 
     // ---------------------------------------------------------
-    // 3. Refresh multi-bounce firing solution (against primary & any opportunistic target)
+    // 3. Refresh multi-bounce firing solution
     // ---------------------------------------------------------
     if (hasAmmo && this.shotScanTimer <= 0) {
       this.shotScanTimer = activeRusher ? 0.035 : 0.055;
@@ -189,16 +233,14 @@ export class TankAI {
     }
 
     // ---------------------------------------------------------
-    // 5. Compute desired tactical heading (Anti-Rush Kite vs Aim vs Navigate)
+    // 5. Compute desired tactical heading
     // ---------------------------------------------------------
     let desiredVec = { x: 0, y: 0 };
     let aimingMode = false;
 
     if (activeRusher && activeRusher.dist < 130 && !ai.infiniteAmmo && ai.ammo === 0) {
-      // Out of ammo against a suicidal rusher: pure escape / kite!
       desiredVec = this.computeKiteVector(ai, activeRusher, maze);
     } else if (activeRusher && activeRusher.dist < 110 && activeRusher.hasLos && hasAmmo) {
-      // Punish suicidal rusher: pivot to intercept angle while keeping slight backward/lateral kite
       const interceptAngle = this.computeDirectLeadAngle(ai, activeRusher.enemy);
       const angleErr = Math.abs(wrapAngle(interceptAngle - ai.angle));
       aimingMode = true;
@@ -208,7 +250,6 @@ export class TankAI {
           y: Math.sin(interceptAngle) * 0.55,
         };
       } else {
-        // Already aimed at rusher — backpedal/kite away while keeping barrel on target or strafe
         desiredVec = this.computeKiteVector(ai, activeRusher, maze);
       }
     } else if (this.cachedShot && hasAmmo && !urgentThreat) {
@@ -234,44 +275,70 @@ export class TankAI {
     }
 
     // ---------------------------------------------------------
-    // 6. MPC / DWA Evasive + Anti-Rush Rollout
+    // 6. Upgraded Continuous-Swept MPC / DWA Evasive + 2-Stage Weave Rollout
     // ---------------------------------------------------------
     let chosen;
-    const needEvasion = predictedBullets.length > 0 && (urgentThreat || highestDanger > 16);
+    const needEvasion = predictedBullets.length > 0 && (urgentThreat || highestDanger > 14);
+    const needMuzzleJuke = muzzleThreats.length > 0 && !aimingMode;
     const needAntiRushRollout = activeRusher && activeRusher.dist < 150;
 
-    if (needEvasion || needAntiRushRollout) {
-      chosen = this.selectEvasiveControl(ai, predictedBullets, rushers, walls, desiredVec, maze);
+    if (needEvasion || needAntiRushRollout || needMuzzleJuke) {
+      this.isEvading = needEvasion;
+      chosen = this.selectEvasiveControl(
+        ai,
+        predictedBullets,
+        rushers,
+        muzzleThreats,
+        walls,
+        desiredVec,
+        maze,
+        urgentThreat
+      );
     } else if (predictedBullets.length > 0) {
-      const directRisk = this.evaluateTrajectoryRisk(ai, desiredVec.x, desiredVec.y, predictedBullets, rushers, walls);
-      if (directRisk.hit || directRisk.minClearance < 18) {
-        chosen = this.selectEvasiveControl(ai, predictedBullets, rushers, walls, desiredVec, maze);
+      const directRisk = this.evaluateTrajectoryRisk(
+        ai,
+        desiredVec.x,
+        desiredVec.y,
+        predictedBullets,
+        rushers,
+        muzzleThreats,
+        walls
+      );
+      if (directRisk.hit || directRisk.minClearance < 22) {
+        this.isEvading = true;
+        chosen = this.selectEvasiveControl(
+          ai,
+          predictedBullets,
+          rushers,
+          muzzleThreats,
+          walls,
+          desiredVec,
+          maze,
+          true
+        );
       } else {
+        this.isEvading = false;
         chosen = { jx: desiredVec.x, jy: desiredVec.y };
       }
     } else {
+      this.isEvading = false;
       chosen = { jx: desiredVec.x, jy: desiredVec.y };
     }
 
-    if (!urgentThreat && !aimingMode && !needAntiRushRollout) {
+    if (!urgentThreat && !aimingMode && !needAntiRushRollout && !this.isEvading) {
       chosen.jx = chosen.jx * 0.74 + this.lastControl.jx * 0.26;
       chosen.jy = chosen.jy * 0.74 + this.lastControl.jy * 0.26;
     }
 
     this.lastControl = { jx: chosen.jx, jy: chosen.jy };
-    return { jx: chosen.jx, jy: chosen.jy, fire: shouldFire };
+    return { jx: chosen.jx, jy: chosen.jy, fire: shouldFire, evading: this.isEvading };
   }
 
-  /**
-   * Computes an intelligent escape/kite vector away from a suicidal rusher
-   * toward open maze intersections (never backing blindly into a dead end).
-   */
   computeKiteVector(ai, rusher, maze) {
     const [aiR, aiC] = posToCell(ai.x, ai.y);
     const [rR, rC] = posToCell(rusher.enemy.x, rusher.enemy.y);
     const rusherDistGrid = computeBfsDistances(maze.adj, rR, rC);
 
-    // Evaluate current cell and its open neighbors
     const candidates = [[aiR, aiC], ...maze.adj[aiR][aiC]];
     let bestCell = [aiR, aiC];
     let bestScore = -Infinity;
@@ -282,7 +349,6 @@ export class TankAI {
       const center = cellCenter(nr, nc);
       const euclidean = Math.hypot(center.x - rusher.enemy.x, center.y - rusher.enemy.y);
 
-      // Prefer cells farther from rusher with high escape degree (avoid dead-end degree 1)
       let sc = dToRusher * 45 + euclidean * 0.4 + degree * 28;
       if (degree <= 1) sc -= 80;
       if (sc > bestScore) {
@@ -292,11 +358,9 @@ export class TankAI {
     }
 
     const target = cellCenter(bestCell[0], bestCell[1]);
-    // Combine cell escape with direct perpendicular sidestep if very close
     let vx = target.x - ai.x;
     let vy = target.y - ai.y;
     if (Math.hypot(vx, vy) < 10) {
-      // Sidestep perpendicular to rusher's charge + away
       vx = rusher.ux * 0.7 - rusher.uy * 0.7;
       vy = rusher.uy * 0.7 + rusher.ux * 0.7;
     }
@@ -304,63 +368,148 @@ export class TankAI {
     return { x: vx / len, y: vy / len };
   }
 
-  selectEvasiveControl(ai, predictedBullets, rushers, walls, desiredVec, maze) {
+  selectEvasiveControl(ai, predictedBullets, rushers, muzzleThreats, walls, desiredVec, maze, allowTwoStage) {
     const candidates = [{ jx: 0, jy: 0 }];
+
+    // 16 full-speed directions
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
       candidates.push({ jx: Math.cos(a), jy: Math.sin(a) });
     }
+    // 8 half-speed precision micro-step directions
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      candidates.push({ jx: Math.cos(a) * 0.52, jy: Math.sin(a) * 0.52 });
+      candidates.push({ jx: Math.cos(a) * 0.5, jy: Math.sin(a) * 0.5 });
     }
+
+    // Hull-relative reverse-gear juke & sharp neutral-steer perpendiculars
+    const ca = Math.cos(ai.angle);
+    const sa = Math.sin(ai.angle);
+    candidates.push({ jx: -ca, jy: -sa });
+    candidates.push({ jx: -ca * 0.65, jy: -sa * 0.65 });
+
+    // Threat-perpendicular optimal sidesteps for top 2 bullets
+    const topThreatCount = Math.min(2, predictedBullets.length);
+    for (let k = 0; k < topThreatCount; k++) {
+      const pb = predictedBullets[k];
+      const px = -pb.threatDirY;
+      const py = pb.threatDirX;
+      candidates.push({ jx: px, jy: py });
+      candidates.push({ jx: -px, jy: -py });
+    }
+
     candidates.push({ jx: desiredVec.x, jy: desiredVec.y });
     candidates.push({ jx: this.lastControl.jx, jy: this.lastControl.jy });
 
     let bestScore = -Infinity;
     let bestCand = { jx: 0, jy: 0 };
+    let bestEval = null;
+    const scoredFirstStage = [];
 
     for (let c = 0; c < candidates.length; c++) {
       const cand = candidates[c];
-      const evalRes = this.evaluateTrajectoryRisk(ai, cand.jx, cand.jy, predictedBullets, rushers, walls);
-
-      let score = 0;
-      if (evalRes.hit) {
-        score -= 100000 - evalRes.earliestHitTime * 12000;
-      } else {
-        score += Math.min(evalRes.minClearance, 75) * 19;
-      }
-
-      score -= evalRes.dangerIntegral * 360;
-      score -= evalRes.rushPenalty;
-
-      const [endR, endC] = posToCell(evalRes.endX, evalRes.endY);
-      const cellDegree = maze.adj[endR][endC].length;
-      score += cellDegree * 26;
-
-      const centerDist = Math.hypot(
-        evalRes.endX - cellCenter(endR, endC).x,
-        evalRes.endY - cellCenter(endR, endC).y
+      const evalRes = this.evaluateTrajectoryRisk(
+        ai,
+        cand.jx,
+        cand.jy,
+        predictedBullets,
+        rushers,
+        muzzleThreats,
+        walls
       );
-      score -= centerDist * 0.35;
-
-      const dotDes = cand.jx * desiredVec.x + cand.jy * desiredVec.y;
-      score += dotDes * 32;
-
-      const dotPrev = cand.jx * this.lastControl.jx + cand.jy * this.lastControl.jy;
-      score += dotPrev * 16;
+      const score = this._scoreEval(evalRes, cand, desiredVec, maze, predictedBullets.length);
 
       if (score > bestScore) {
         bestScore = score;
         bestCand = cand;
+        bestEval = evalRes;
+      }
+      if (allowTwoStage) {
+        scoredFirstStage.push({ cand, evalRes, score });
+      }
+    }
+
+    // 2-Stage Split-Maneuver Weave Solver:
+    // If every single-control trajectory is hit OR clearance is critically tight (< 7px) under urgent crossfire,
+    // search 2-phase maneuvers (0.22s phase A -> 0.50s phase B) to weave cleanly through crossing bullets!
+    if (allowTwoStage && bestEval && (bestEval.hit || bestEval.minClearance < 7) && predictedBullets.length > 0) {
+      scoredFirstStage.sort((a, b) => b.score - a.score);
+      const topSeeds = scoredFirstStage.slice(0, 6);
+      const phase2Dirs = [{ jx: 0, jy: 0 }];
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        phase2Dirs.push({ jx: Math.cos(a), jy: Math.sin(a) });
+      }
+      if (predictedBullets.length > 0) {
+        const pb0 = predictedBullets[0];
+        phase2Dirs.push({ jx: -pb0.threatDirY, jy: pb0.threatDirX });
+        phase2Dirs.push({ jx: pb0.threatDirY, jy: -pb0.threatDirX });
+      }
+
+      for (let s = 0; s < topSeeds.length; s++) {
+        const c1 = topSeeds[s].cand;
+        for (let d = 0; d < phase2Dirs.length; d++) {
+          const c2 = phase2Dirs[d];
+          const eval2 = this.evaluateTwoStageRisk(
+            ai,
+            c1.jx,
+            c1.jy,
+            c2.jx,
+            c2.jy,
+            predictedBullets,
+            rushers,
+            muzzleThreats,
+            walls
+          );
+          const sc2 = this._scoreEval(eval2, c1, desiredVec, maze, predictedBullets.length) - 18;
+          if (sc2 > bestScore) {
+            bestScore = sc2;
+            bestCand = c1;
+          }
+        }
       }
     }
 
     return bestCand;
   }
 
-  evaluateTrajectoryRisk(ai, jx, jy, predictedBullets, rushers, walls) {
-    const sim = {
+  _scoreEval(evalRes, cand, desiredVec, maze, bulletCount) {
+    let score = 0;
+    if (evalRes.hit) {
+      score -= 120000 - evalRes.earliestHitTime * 16000;
+    } else {
+      score += Math.min(evalRes.minClearance, 80) * 24;
+      // Extra survival bonus for wide safety margin
+      if (evalRes.minClearance > 14) score += 180;
+    }
+
+    score -= evalRes.dangerIntegral * 420;
+    score -= evalRes.rushPenalty;
+    score -= evalRes.muzzlePenalty;
+
+    const [endR, endC] = posToCell(evalRes.endX, evalRes.endY);
+    const cellDegree = maze.adj[endR][endC].length;
+    // Strongly avoid dead ends when multiple bullets are flying
+    score += cellDegree * (bulletCount >= 2 ? 38 : 26);
+    if (cellDegree <= 1 && bulletCount >= 1) score -= 110;
+
+    const centerDist = Math.hypot(
+      evalRes.endX - cellCenter(endR, endC).x,
+      evalRes.endY - cellCenter(endR, endC).y
+    );
+    score -= centerDist * 0.32;
+
+    const dotDes = cand.jx * desiredVec.x + cand.jy * desiredVec.y;
+    score += dotDes * 30;
+
+    const dotPrev = cand.jx * this.lastControl.jx + cand.jy * this.lastControl.jy;
+    score += dotPrev * 14;
+
+    return score;
+  }
+
+  _cloneSim(ai) {
+    return {
       x: ai.x,
       y: ai.y,
       angle: ai.angle,
@@ -377,62 +526,109 @@ export class TankAI {
       recoilVisual: 0,
       hitFlash: 0,
     };
+  }
 
-    const steps = 11;
-    const stepDt = 0.065;
-    const hitRadius = TANK_RADIUS + BULLET_RADIUS + 2.8;
+  evaluateTrajectoryRisk(ai, jx, jy, predictedBullets, rushers, muzzleThreats, walls) {
+    return this._runRollout(ai, jx, jy, jx, jy, 16, 16, predictedBullets, rushers, muzzleThreats, walls);
+  }
+
+  evaluateTwoStageRisk(ai, jx1, jy1, jx2, jy2, predictedBullets, rushers, muzzleThreats, walls) {
+    return this._runRollout(ai, jx1, jy1, jx2, jy2, 5, 16, predictedBullets, rushers, muzzleThreats, walls);
+  }
+
+  /**
+   * Continuous swept-segment rollout: computes exact closest approach between
+   * moving tank and moving bullet on every 0.045s interval (zero tunneling).
+   */
+  _runRollout(ai, jx1, jy1, jx2, jy2, switchStep, totalSteps, predictedBullets, rushers, muzzleThreats, walls) {
+    const sim = this._cloneSim(ai);
+    const stepDt = 0.045;
+    const hitRadius = TANK_RADIUS + BULLET_RADIUS + 3.2;
 
     let hit = false;
     let earliestHitTime = Infinity;
     let minClearance = Infinity;
     let dangerIntegral = 0;
     let rushPenalty = 0;
+    let muzzlePenalty = 0;
 
-    for (let s = 1; s <= steps; s++) {
+    for (let s = 1; s <= totalSteps; s++) {
+      const prevX = sim.x;
+      const prevY = sim.y;
+      const t0 = (s - 1) * stepDt;
+      const t1 = s * stepDt;
+      const jx = s <= switchStep ? jx1 : jx2;
+      const jy = s <= switchStep ? jy1 : jy2;
+
       stepTankPhysics(sim, jx, jy, stepDt, walls);
-      const t = s * stepDt;
 
       for (let b = 0; b < predictedBullets.length; b++) {
         const pb = predictedBullets[b];
-        if (t < pb.safeUntil) continue;
-        const pt = samplePathAtTime(pb.segs, t);
-        if (!pt) continue;
+        if (t1 < pb.safeUntil) continue;
+        const p0 = samplePathAtTime(pb.segs, t0);
+        const p1 = samplePathAtTime(pb.segs, t1);
+        if (!p0 && !p1) continue;
 
-        const dist = Math.hypot(sim.x - pt.x, sim.y - pt.y);
+        let dist;
+        if (p0 && p1) {
+          // Exact continuous closest approach between linear tank motion and linear bullet motion on [t0, t1]
+          dist = sweptPointsMinDist(prevX, prevY, sim.x, sim.y, p0.x, p0.y, p1.x, p1.y);
+        } else {
+          const pt = p1 || p0;
+          dist = Math.hypot(sim.x - pt.x, sim.y - pt.y);
+        }
+
         const clearance = dist - hitRadius;
         if (clearance < minClearance) minClearance = clearance;
         if (clearance <= 0) {
           hit = true;
-          if (t < earliestHitTime) earliestHitTime = t;
-        } else if (clearance < 36) {
-          const proximity = (36 - clearance) / 36;
-          dangerIntegral += (proximity * proximity) / (t + 0.22);
+          if (t1 < earliestHitTime) earliestHitTime = t1;
+        } else if (clearance < 40) {
+          const proximity = (40 - clearance) / 40;
+          dangerIntegral += (proximity * proximity) / (t1 + 0.18);
         }
       }
 
-      // Anti-Suicidal-Rush spacing penalty: avoid colliding with or getting cornered by rushers
+      // Anti-Suicidal-Rush spacing penalty
       for (let r = 0; r < rushers.length; r++) {
         const re = rushers[r].enemy;
-        const predRx = Math.max(TANK_RADIUS, Math.min(ARENA_WIDTH - TANK_RADIUS, re.x + re.vx * t * 0.75));
-        const predRy = Math.max(TANK_RADIUS, Math.min(ARENA_HEIGHT - TANK_RADIUS, re.y + re.vy * t * 0.75));
+        const predRx = Math.max(TANK_RADIUS, Math.min(ARENA_WIDTH - TANK_RADIUS, re.x + re.vx * t1 * 0.75));
+        const predRy = Math.max(TANK_RADIUS, Math.min(ARENA_HEIGHT - TANK_RADIUS, re.y + re.vy * t1 * 0.75));
         const rDist = Math.hypot(sim.x - predRx, sim.y - predRy);
         const safeSep = TANK_RADIUS * 4.2;
         if (rDist < safeSep) {
-          rushPenalty += ((safeSep - rDist) / safeSep) * 140;
+          rushPenalty += ((safeSep - rDist) / safeSep) * 105;
+        }
+      }
+
+      // Predictive enemy muzzle corridor penalty (juke off-axis before enemy pulls trigger)
+      if (s === 4 || s === 8 || s === 12) {
+        for (let m = 0; m < muzzleThreats.length; m++) {
+          const mt = muzzleThreats[m];
+          const relX = sim.x - mt.x;
+          const relY = sim.y - mt.y;
+          const along = relX * mt.dirX + relY * mt.dirY;
+          if (along > 0 && along < mt.dist + 80) {
+            const perp = Math.abs(relX * mt.dirY - relY * mt.dirX);
+            if (perp < TANK_RADIUS + 18) {
+              muzzlePenalty += ((TANK_RADIUS + 18 - perp) / (TANK_RADIUS + 18)) * 95;
+            }
+          }
         }
       }
     }
 
+    // Medium-horizon lookahead (0.85s .. 1.75s) for incoming ricochets
     for (let b = 0; b < predictedBullets.length; b++) {
       const pb = predictedBullets[b];
-      for (let t = 0.85; t <= 1.45; t += 0.15) {
+      for (let t = 0.85; t <= 1.75; t += 0.15) {
         if (t < pb.safeUntil) continue;
         const pt = samplePathAtTime(pb.segs, t);
         if (!pt) continue;
         const clearance = Math.hypot(sim.x - pt.x, sim.y - pt.y) - hitRadius;
-        if (clearance < 24) {
-          const proximity = Math.max(0, 24 - clearance) / 24;
-          dangerIntegral += (proximity * proximity * 0.45) / (t + 0.3);
+        if (clearance < 28) {
+          const proximity = Math.max(0, 28 - clearance) / 28;
+          dangerIntegral += (proximity * proximity * 0.55) / (t + 0.28);
         }
       }
     }
@@ -443,6 +639,7 @@ export class TankAI {
       minClearance,
       dangerIntegral,
       rushPenalty,
+      muzzlePenalty,
       endX: sim.x,
       endY: sim.y,
     };
@@ -451,7 +648,6 @@ export class TankAI {
   findBestShot(ai, enemies, primaryEnemy, walls) {
     let best = null;
 
-    // 1. Direct lead shots on closest/primary enemies
     for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
       const directAngle = this.computeDirectLeadAngle(ai, enemies[eIdx]);
       const res = this.evaluateShotAngleAllEnemies(ai, enemies, directAngle, walls, 2, 2.8);
@@ -460,7 +656,6 @@ export class TankAI {
       }
     }
 
-    // 2. 90-ray 360-degree multi-bounce scan (every 4 degrees)
     const promising = [];
     const numRays = 90;
     for (let i = 0; i < numRays; i++) {
@@ -474,11 +669,10 @@ export class TankAI {
     promising.sort((a, b) => a.minTargetDist - b.minTargetDist);
     const topK = promising.slice(0, 5);
 
-    // 3. Fine local search (±2.1 deg in 0.35 deg steps)
     for (let k = 0; k < topK.length; k++) {
       const baseAngle = topK[k].angle;
       for (let step = -6; step <= 6; step++) {
-        const testAngle = wrapAngle(baseAngle + step * 0.0061); // ~0.35 deg
+        const testAngle = wrapAngle(baseAngle + step * 0.0061);
         const res = this.evaluateShotAngleAllEnemies(ai, enemies, testAngle, walls, 6, 4.0);
         if (res && res.hitsEnemy && res.safeForSelf) {
           if (!best || res.score > best.score) {
@@ -602,7 +796,6 @@ export class TankAI {
       this.pathCache = findShortestPath(maze.adj, aiR, aiC, tR, tC);
     }
 
-    // Tactical cover when reloading at 0 ammo: keep distance & break line of sight
     if (!ai.infiniteAmmo && ai.ammo === 0 && this.pathCache.length <= 2) {
       const awayX = ai.x - target.x;
       const awayY = ai.y - target.y;
@@ -627,6 +820,24 @@ export class TankAI {
     const dist = Math.hypot(dx, dy) || 1;
     return { x: dx / dist, y: dy / dist };
   }
+}
+
+/**
+ * Exact minimum Euclidean distance between two linearly moving points A(u) and B(u) for u in [0, 1].
+ */
+function sweptPointsMinDist(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1) {
+  const rx0 = ax0 - bx0;
+  const ry0 = ay0 - by0;
+  const dvx = (ax1 - ax0) - (bx1 - bx0);
+  const dvy = (ay1 - ay0) - (by1 - by0);
+  const denom = dvx * dvx + dvy * dvy;
+  let u = 0;
+  if (denom > 1e-8) {
+    u = -(rx0 * dvx + ry0 * dvy) / denom;
+    if (u < 0) u = 0;
+    else if (u > 1) u = 1;
+  }
+  return Math.hypot(rx0 + dvx * u, ry0 + dvy * u);
 }
 
 function pointToSegmentDist(px, py, x0, y0, x1, y1) {

@@ -5,17 +5,21 @@ import {
   MAZE_COLS,
   MAZE_ROWS,
   TANK_RADIUS,
+  BULLET_RADIUS,
   TANK_MUZZLE_LENGTH,
   MAX_AMMO,
   RELOAD_TIME,
   COLORS,
-} from './constants.js?v=20261215c';
+} from './constants.js?v=20261215d';
 
 export class ArenaRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.dpr = 1;
+    this.camX = ARENA_WIDTH / 2;
+    this.camY = ARENA_HEIGHT / 2;
+    this.camZoom = 1;
     this.resize();
   }
 
@@ -31,17 +35,99 @@ export class ArenaRenderer {
     }
   }
 
-  render(state) {
-    const ctx = this.ctx;
-    const scaleX = this.canvas.width / ARENA_WIDTH;
-    const scaleY = this.canvas.height / ARENA_HEIGHT;
+  resetCamera() {
+    this.camX = ARENA_WIDTH / 2;
+    this.camY = ARENA_HEIGHT / 2;
+    this.camZoom = 1;
+  }
+
+  /**
+   * Converts a client (pointer) coordinate on the canvas into arena coordinates,
+   * accounting for active focus camera zoom & pan.
+   */
+  clientToArena(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: ARENA_WIDTH / 2, y: ARENA_HEIGHT / 2 };
+    const nx = (clientX - rect.left) / rect.width;
+    const ny = (clientY - rect.top) / rect.height;
+    const viewW = ARENA_WIDTH / this.camZoom;
+    const viewH = ARENA_HEIGHT / this.camZoom;
+    const left = this.camX - viewW / 2;
+    const top = this.camY - viewH / 2;
+    return {
+      x: left + nx * viewW,
+      y: top + ny * viewH,
+    };
+  }
+
+  render(state, dt = 0.016) {
+    // Compute target camera state from focusTankId
+    let targetZoom = 1;
+    let targetX = ARENA_WIDTH / 2;
+    let targetY = ARENA_HEIGHT / 2;
+    let focusedTank = null;
+
+    if (state.focusTankId) {
+      focusedTank = state.tanks.find((t) => t.id === state.focusTankId) || null;
+      if (focusedTank) {
+        targetZoom = state.focusZoom || 1.85;
+        const halfW = ARENA_WIDTH / (2 * targetZoom);
+        const halfH = ARENA_HEIGHT / (2 * targetZoom);
+        targetX = Math.max(halfW, Math.min(ARENA_WIDTH - halfW, focusedTank.x));
+        targetY = Math.max(halfH, Math.min(ARENA_HEIGHT - halfH, focusedTank.y));
+      }
+    }
+
+    const smooth = 1 - Math.exp(-8.5 * Math.min(0.05, Math.max(0.004, dt)));
+    this.camZoom += (targetZoom - this.camZoom) * smooth;
+    this.camX += (targetX - this.camX) * smooth;
+    this.camY += (targetY - this.camY) * smooth;
+
+    // Clamp current camera cleanly inside arena bounds
+    const curHalfW = ARENA_WIDTH / (2 * this.camZoom);
+    const curHalfH = ARENA_HEIGHT / (2 * this.camZoom);
+    this.camX = Math.max(curHalfW, Math.min(ARENA_WIDTH - curHalfW, this.camX));
+    this.camY = Math.max(curHalfH, Math.min(ARENA_HEIGHT - curHalfH, this.camY));
+
+    this.renderFrameToContext(
+      this.ctx,
+      this.canvas.width,
+      this.canvas.height,
+      state,
+      {
+        camX: this.camX,
+        camY: this.camY,
+        camZoom: this.camZoom,
+        focusTankId: state.focusTankId || null,
+        highlightBanner: null,
+      }
+    );
+  }
+
+  /**
+   * Renders any live state or recorded snapshot onto any 2D canvas context
+   * (used by both live gameplay and highlight replay / video exporter).
+   */
+  renderFrameToContext(ctx, canvasW, canvasH, frame, opts = {}) {
+    const camX = opts.camX ?? ARENA_WIDTH / 2;
+    const camY = opts.camY ?? ARENA_HEIGHT / 2;
+    const camZoom = opts.camZoom ?? 1;
+    const focusTankId = opts.focusTankId ?? null;
+
+    const scaleX = canvasW / ARENA_WIDTH;
+    const scaleY = canvasH / ARENA_HEIGHT;
 
     ctx.save();
     ctx.scale(scaleX, scaleY);
 
-    if (state.shake > 0.05) {
-      const sx = (Math.random() - 0.5) * state.shake * 8;
-      const sy = (Math.random() - 0.5) * state.shake * 8;
+    // Apply camera transform
+    ctx.translate(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
+    ctx.scale(camZoom, camZoom);
+    ctx.translate(-camX, -camY);
+
+    if (frame.shake > 0.05) {
+      const sx = (Math.random() - 0.5) * frame.shake * 8;
+      const sy = (Math.random() - 0.5) * frame.shake * 8;
       ctx.translate(sx, sy);
     }
 
@@ -75,25 +161,132 @@ export class ArenaRenderer {
     }
 
     // 2. Tank tread marks
-    this._drawTreadMarks(ctx, state.treadMarks);
+    this._drawTreadMarks(ctx, frame.treadMarks || []);
 
     // 3. Maze walls
-    this._drawWalls(ctx, state.maze.walls);
+    this._drawWalls(ctx, frame.maze.walls);
+
+    // Focused tank reference
+    const focusedTank = focusTankId
+      ? frame.tanks.find((t) => t.id === focusTankId && t.hp > 0) || null
+      : null;
+
+    // 3.5 Subtle predictive threat hairlines for focused AI
+    if (focusedTank && frame.bullets && frame.bullets.length) {
+      this._drawFocusThreatGuides(ctx, focusedTank, frame.bullets);
+    }
 
     // 4. Bullet trails & pointed shells
-    this._drawBullets(ctx, state.bullets);
+    this._drawBullets(ctx, frame.bullets || []);
 
     // 5. All living tanks
-    const showLabels = state.tanks.length > 2;
-    for (let i = 0; i < state.tanks.length; i++) {
-      const t = state.tanks[i];
+    const showLabels = frame.tanks.length > 2 || !!focusTankId;
+    for (let i = 0; i < frame.tanks.length; i++) {
+      const t = frame.tanks[i];
       if (t.hp > 0) {
-        this._drawTank(ctx, t, t.palette || COLORS.player, showLabels);
+        const isFocused = focusTankId && t.id === focusTankId;
+        const dimmed = !!(focusTankId && !isFocused);
+        this._drawTank(ctx, t, t.palette || COLORS.player, showLabels, isFocused, dimmed);
       }
     }
 
     // 6. Particles
-    this._drawParticles(ctx, state.particles);
+    this._drawParticles(ctx, frame.particles || []);
+
+    // 7. Focus Reticle & Architectural Spotlight Vignette
+    if (focusedTank) {
+      this._drawFocusReticle(ctx, focusedTank);
+    }
+
+    ctx.restore();
+
+    // Subtle soft edge vignette in screen space when zoomed into Focus View
+    if (camZoom > 1.08) {
+      const vigAlpha = Math.min(0.24, (camZoom - 1) * 0.25);
+      ctx.save();
+      const grad = ctx.createRadialGradient(
+        canvasW * 0.5,
+        canvasH * 0.5,
+        Math.min(canvasW, canvasH) * 0.30,
+        canvasW * 0.5,
+        canvasH * 0.5,
+        Math.max(canvasW, canvasH) * 0.68
+      );
+      grad.addColorStop(0, 'rgba(24, 26, 31, 0)');
+      grad.addColorStop(1, `rgba(24, 26, 31, ${vigAlpha.toFixed(3)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, canvasW, canvasH);
+      ctx.restore();
+    }
+
+    // Optional clean minimalist watermark / banner for exported highlight video & PNG
+    if (opts.highlightBanner) {
+      ctx.save();
+      const pad = Math.round(canvasW * 0.032);
+      const pillH = Math.round(canvasH * 0.048);
+      ctx.font = `700 ${Math.round(pillH * 0.48)}px -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif`;
+      const text = opts.highlightBanner;
+      const tw = ctx.measureText(text).width;
+      const pillW = tw + pad * 1.8;
+      ctx.fillStyle = 'rgba(24, 26, 31, 0.84)';
+      this._roundRect(ctx, pad, pad, pillW, pillH, pillH / 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(text, pad + pad * 0.9, pad + pillH / 2 + 1);
+      ctx.restore();
+    }
+  }
+
+  _drawFocusThreatGuides(ctx, focusedTank, bullets) {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.1;
+    for (let i = 0; i < bullets.length; i++) {
+      const b = bullets[i];
+      const dx = focusedTank.x - b.x;
+      const dy = focusedTank.y - b.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 180 || dist < 1) continue;
+      const bSpd = Math.hypot(b.vx, b.vy) || 1;
+      const dot = (dx * b.vx + dy * b.vy) / (dist * bSpd);
+      if (dot < 0.45) continue; // only approaching bullets
+
+      ctx.strokeStyle = 'rgba(24, 26, 31, 0.24)';
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(b.x + (b.vx / bSpd) * Math.min(dist + 26, 150), b.y + (b.vy / bSpd) * Math.min(dist + 26, 150));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  _drawFocusReticle(ctx, tank) {
+    const pal = tank.palette || COLORS.player;
+    const r = TANK_RADIUS + 14;
+    ctx.save();
+    ctx.translate(tank.x, tank.y);
+
+    // Subtle hairline circle
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.strokeStyle = pal.body;
+    ctx.globalAlpha = 0.26;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Minimal architectural corner ticks (4 arcs)
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    const arcSpan = 0.34;
+    for (let k = 0; k < 4; k++) {
+      const a0 = k * (Math.PI / 2) + Math.PI / 4 - arcSpan / 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 3.5, a0, a0 + arcSpan);
+      ctx.stroke();
+    }
 
     ctx.restore();
   }
@@ -147,21 +340,22 @@ export class ArenaRenderer {
     }
   }
 
-  _drawTank(ctx, tank, palette, showLabel) {
+  _drawTank(ctx, tank, palette, showLabel, isFocused = false, dimmed = false) {
     ctx.save();
+    if (dimmed) ctx.globalAlpha = 0.72;
     ctx.translate(tank.x, tank.y);
 
-    // Reload progress ring (only when not infinite ammo & reloading)
+    // Reload progress ring
     if (!tank.infiniteAmmo && tank.ammo < MAX_AMMO) {
       const progress = Math.min(1, tank.reloadTimer / RELOAD_TIME);
       ctx.beginPath();
       ctx.arc(0, 0, TANK_RADIUS + 8.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
       ctx.strokeStyle = palette.body;
-      ctx.globalAlpha = 0.34;
+      ctx.globalAlpha = (dimmed ? 0.24 : 0.34);
       ctx.lineWidth = 2.2;
       ctx.lineCap = 'round';
       ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = dimmed ? 0.72 : 1;
     }
 
     ctx.save();
@@ -186,7 +380,7 @@ export class ArenaRenderer {
     ctx.fill();
 
     ctx.strokeStyle = palette.bodyDark;
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = isFocused ? 1.8 : 1.4;
     ctx.stroke();
 
     ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
@@ -213,18 +407,20 @@ export class ArenaRenderer {
     ctx.beginPath();
     ctx.arc(-1.8, 0, 4.2, 0, Math.PI * 2);
     ctx.fillStyle = palette.accent;
-    ctx.globalAlpha = 0.85;
+    ctx.globalAlpha = (dimmed ? 0.6 : 0.85);
     ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = dimmed ? 0.72 : 1;
 
     ctx.restore();
 
-    // Compact overhead HP pips + label when >2 tanks or in brawl
+    // Compact overhead label
     if (showLabel) {
-      ctx.font = '700 9px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = isFocused
+        ? '800 9.5px -apple-system, BlinkMacSystemFont, sans-serif'
+        : '700 9px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(24, 26, 31, 0.72)';
-      ctx.fillText(tank.label, 0, -23);
+      ctx.fillStyle = isFocused ? palette.bodyDark : 'rgba(24, 26, 31, 0.72)';
+      ctx.fillText(tank.label, 0, isFocused ? -28 : -23);
     }
 
     ctx.restore();
@@ -257,7 +453,7 @@ export class ArenaRenderer {
       const fadeAlpha = rem < 1.2 ? Math.max(0.15, rem / 1.2) : 1;
 
       const trail = b.trail;
-      if (trail.length >= 2) {
+      if (trail && trail.length >= 2) {
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
