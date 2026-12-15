@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>TANK MOVE — 2D 迷宮坦克對決</title>
   <meta name="description" content="純現代極簡風格 2D 豎屏迷宮坦克對決：真實履帶物理、無限反彈尖頭砲彈、多 AI 混戰、AI 互毆焦點視角、自動閃避高光錄製與全球排行榜。" />
-  <link rel="stylesheet" href="./styles.css?v=20261215d" />
+  <link rel="stylesheet" href="./styles.css?v=20261215e" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -46,6 +46,9 @@
         <div class="hud-actions">
           <button type="button" id="btn-config" class="icon-btn" title="模式與設定" aria-label="模式與設定">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          </button>
+          <button type="button" id="btn-hud-highlights" class="icon-btn" title="高光時刻" aria-label="高光時刻">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           </button>
           <button type="button" id="btn-leaderboard" class="icon-btn" title="排行榜" aria-label="排行榜">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
@@ -192,8 +195,8 @@
             <div class="overlay-card hl-card">
               <div class="modal-header">
                 <div>
-                  <div class="overlay-eyebrow" style="text-align:left;margin-bottom:2px;">DODGE HIGHLIGHTS</div>
-                  <h2 class="overlay-title" style="font-size:1.2rem;margin:0;text-align:left;">閃避高光時刻</h2>
+                  <div class="overlay-eyebrow" style="text-align:left;margin-bottom:2px;">HIGHLIGHTS</div>
+                  <h2 class="overlay-title" style="font-size:1.2rem;margin:0;text-align:left;">戰鬥高光時刻</h2>
                 </div>
                 <div class="hl-header-actions">
                   <button type="button" id="btn-clear-hl" class="btn-mini">清空</button>
@@ -213,6 +216,12 @@
                   <button type="button" id="btn-hl-dl-video" class="btn-mini btn-mini-dark">下載影片</button>
                   <button type="button" id="btn-hl-dl-png" class="btn-mini">存圖</button>
                 </div>
+              </div>
+
+              <div class="mode-tabs" id="hl-filter-tabs" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:10px;">
+                <button type="button" class="mode-tab active" id="tab-hl-all">全部</button>
+                <button type="button" class="mode-tab" id="tab-hl-dodge">極限閃避</button>
+                <button type="button" class="mode-tab" id="tab-hl-shot">神狙擊殺</button>
               </div>
 
               <!-- Highlights List -->
@@ -299,6 +308,6 @@
     </main>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261215d"></script>
+  <script type="module" src="./src/main.js?v=20261215e"></script>
 </body>
 </html>

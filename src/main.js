@@ -11,25 +11,25 @@ import {
   MIN_AI_BRAWL_COUNT,
   MAX_AI_BRAWL_COUNT,
   COLORS,
-} from './constants.js?v=20261215d';
-import { generateMaze, pickSpawnPoints } from './maze.js?v=20261215d';
+} from './constants.js?v=20261215e';
+import { generateMaze, pickSpawnPoints } from './maze.js?v=20261215e';
 import {
   createTank,
   stepTankPhysics,
   tryFireTank,
   stepBullet,
-} from './physics.js?v=20261215d';
-import { TankAI } from './ai.js?v=20261215d';
-import { SoundEngine } from './audio.js?v=20261215d';
-import { ArenaRenderer } from './renderer.js?v=20261215d';
-import { InputController } from './input.js?v=20261215d';
+} from './physics.js?v=20261215e';
+import { TankAI } from './ai.js?v=20261215e';
+import { SoundEngine } from './audio.js?v=20261215e';
+import { ArenaRenderer } from './renderer.js?v=20261215e';
+import { InputController } from './input.js?v=20261215e';
 import {
   getSavedPlayerName,
   savePlayerName,
   fetchLeaderboard,
   submitMatchResult,
-} from './leaderboard.js?v=20261215d';
-import { HighlightRecorder } from './highlights.js?v=20261215d';
+} from './leaderboard.js?v=20261215e';
+import { HighlightRecorder } from './highlights.js?v=20261215e';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 54;
 const MAX_LIVE_BULLETS = 40;
@@ -62,6 +62,11 @@ const dodgeToast = document.getElementById('dodge-toast');
 // Highlights Modal
 const highlightsModal = document.getElementById('highlights-modal');
 const btnHighlights = document.getElementById('btn-highlights');
+const btnHudHighlights = document.getElementById('btn-hud-highlights');
+const tabHlAll = document.getElementById('tab-hl-all');
+const tabHlDodge = document.getElementById('tab-hl-dodge');
+const tabHlShot = document.getElementById('tab-hl-shot');
+const hlFilterTabs = document.getElementById('hl-filter-tabs');
 const hlCountBadge = document.getElementById('hl-count-badge');
 const btnCloseHl = document.getElementById('btn-close-hl');
 const btnClearHl = document.getElementById('btn-clear-hl');
@@ -143,19 +148,28 @@ const renderer = new ArenaRenderer(canvas);
 const sound = new SoundEngine();
 
 let dodgeToastTimer = null;
-function showDodgeToast(info) {
-  const tag = info.combo >= 3 ? `${info.combo}連閃避` : info.combo === 2 ? '雙連閃避' : info.clearance <= 6.5 ? '極限擦彈' : '精準閃避';
-  dodgeToast.textContent = `${info.tankLabel} ${tag} · ${info.clearance.toFixed(1)}px`;
+let activeHlFilter = 'all';
+
+function showHighlightToast(info) {
+  dodgeToast.textContent = `${info.tankLabel} ${info.badge}${info.detail ? ' · ' + info.detail : ''}`;
   dodgeToast.classList.remove('hidden');
   if (dodgeToastTimer) clearTimeout(dodgeToastTimer);
   dodgeToastTimer = setTimeout(() => {
     dodgeToast.classList.add('hidden');
-  }, 1500);
+  }, 1600);
 }
 
 const recorder = new HighlightRecorder(renderer, {
-  onDodgeToast: (info) => {
-    if (config.mode === 'brawl') showDodgeToast(info);
+  onHighlightToast: (info) => {
+    showHighlightToast(info);
+    if (config.mode === 'brawl' && state.autoDirector && info.tankId) {
+      const target = state.tanks.find((t) => t.id === info.tankId && t.hp > 0);
+      if (target) {
+        state.focusTankId = target.id;
+        state.directorHoldTimer = 2.4;
+        lastRosterHtml = '';
+      }
+    }
   },
   onHighlightSaved: () => {
     syncHighlightBadge();
@@ -194,6 +208,9 @@ const state = {
   focusZoom: 1.85,
   focusDeadTimer: 0,
   focusNextKillerId: null,
+  autoDirector: false,
+  directorHoldTimer: 0,
+  directorScanTimer: 0,
 };
 
 // Replay player state
@@ -217,15 +234,37 @@ function currentAiCount() {
 function syncHighlightBadge() {
   const n = recorder.highlights.length;
   hlCountBadge.textContent = String(n);
-  btnOverlayHl.textContent = n > 0 ? `閃避高光 (${n})` : '閃避高光';
+  btnOverlayHl.textContent = n > 0 ? `高光時刻 (${n})` : '高光時刻';
+}
+
+function setAutoDirector(enabled) {
+  if (config.mode !== 'brawl') {
+    state.autoDirector = false;
+    return;
+  }
+  state.autoDirector = !!enabled;
+  state.directorHoldTimer = 0;
+  state.directorScanTimer = 0;
+  if (state.autoDirector) {
+    const hot = recorder.findGlobalHotspot(state, state.aiEvading);
+    if (hot.tankId) {
+      state.focusTankId = hot.tankId;
+      state.directorHoldTimer = 1.6;
+    }
+  }
+  lastRosterHtml = '';
+  syncFocusPill();
+  syncHUD();
 }
 
 function setFocusTank(tankId) {
   if (config.mode !== 'brawl') {
     state.focusTankId = null;
+    state.autoDirector = false;
     focusPill.classList.add('hidden');
     return;
   }
+  state.autoDirector = false;
   if (!tankId || state.focusTankId === tankId) {
     state.focusTankId = null;
     state.focusDeadTimer = 0;
@@ -257,7 +296,7 @@ function syncFocusPill() {
   focusDot.style.background = t.palette ? t.palette.body : '#181A1F';
   const dodges = recorder.getDodgeCount(t.id);
   const status = t.hp > 0 ? `${t.hp}HP · 閃避 ${dodges}` : '已擊毀';
-  focusText.textContent = `焦點 ${t.label} · ${status}`;
+  focusText.textContent = `${state.autoDirector ? '尋光導播' : '焦點'} ${t.label} · ${status}`;
 }
 
 function syncConfigUI() {
@@ -278,6 +317,7 @@ function applyControlModeUI() {
   input.setDisabled(isBrawl);
   if (!isBrawl) {
     state.focusTankId = null;
+    state.autoDirector = false;
     renderer.resetCamera();
     focusPill.classList.add('hidden');
   }
@@ -461,6 +501,8 @@ spectatorRoster.addEventListener('click', (e) => {
   const id = btn.getAttribute('data-focus-id');
   if (id === 'ALL') {
     setFocusTank(null);
+  } else if (id === 'AUTO') {
+    setAutoDirector(!state.autoDirector);
   } else {
     setFocusTank(id);
   }
@@ -472,6 +514,7 @@ btnFocusExit.addEventListener('click', () => setFocusTank(null));
 function openHighlightsModal() {
   stopReplayLoop();
   hlPlayer.classList.add('hidden');
+  hlFilterTabs.classList.remove('hidden');
   hlList.classList.remove('hidden');
   renderHighlightsList();
   highlightsModal.classList.remove('hidden');
@@ -483,9 +526,15 @@ function closeHighlightsModal() {
 }
 
 function renderHighlightsList() {
-  const items = recorder.highlights;
+  tabHlAll.classList.toggle('active', activeHlFilter === 'all');
+  tabHlDodge.classList.toggle('active', activeHlFilter === 'dodge');
+  tabHlShot.classList.toggle('active', activeHlFilter === 'shot');
+
+  const items = recorder.highlights.filter((hl) =>
+    activeHlFilter === 'all' ? true : hl.category === activeHlFilter
+  );
   if (!items.length) {
-    hlList.innerHTML = '<div class="lb-empty">尚無閃避高光紀錄，進入 AI 互毆（可點擊 AI 開啟焦點視角）後會自動捕捉極限擦彈與連續閃避！</div>';
+    hlList.innerHTML = '<div class="lb-empty">尚無符合條件的高光紀錄，對戰中會自動捕捉極限擦彈、身法急閃、多段反彈神狙與殘血反殺！</div>';
     return;
   }
 
@@ -493,14 +542,14 @@ function renderHighlightsList() {
     .map(
       (hl) => `
       <div class="hl-item" data-hl-id="${hl.id}">
-        <img class="hl-thumb" src="${hl.thumbnailUrl}" alt="${escapeHtml(hl.tankLabel)} 閃避高光" data-action="play" data-hl-id="${hl.id}" />
+        <img class="hl-thumb" src="${hl.thumbnailUrl}" alt="${escapeHtml(hl.tankLabel)} 高光" data-action="play" data-hl-id="${hl.id}" />
         <div class="hl-info">
           <div class="hl-title-row">
             <span class="dot" style="background:${hl.tankColor}"></span>
             <span class="hl-tank-name">${escapeHtml(hl.tankLabel)}</span>
             <span class="hl-tag">${escapeHtml(hl.badge)}</span>
           </div>
-          <div class="hl-meta">${hl.roundTime.toFixed(1)}s · 淨距 ${hl.minClearance.toFixed(1)}px · ${hl.duration.toFixed(1)}s</div>
+          <div class="hl-meta">${hl.roundTime.toFixed(1)}s · ${escapeHtml(hl.detailText)} · ${hl.duration.toFixed(1)}s</div>
           <div class="hl-actions">
             <button type="button" class="btn-mini" data-action="play" data-hl-id="${hl.id}">重播</button>
             <button type="button" class="btn-mini btn-mini-dark" data-action="dl-video" data-hl-id="${hl.id}">下載影片</button>
@@ -564,7 +613,8 @@ function startReplay(hl) {
   replay.camX = firstCam.camX;
   replay.camY = firstCam.camY;
 
-  hlPlayerMeta.textContent = `${hl.tankLabel} · ${hl.badge} · 淨距 ${hl.minClearance.toFixed(1)}px (${hl.roundTime.toFixed(1)}s)`;
+  hlPlayerMeta.textContent = `${hl.tankLabel} · ${hl.badge} · ${hl.detailText} (${hl.roundTime.toFixed(1)}s)`;
+  hlFilterTabs.classList.add('hidden');
   hlList.classList.add('hidden');
   hlPlayer.classList.remove('hidden');
 
@@ -613,6 +663,10 @@ function stopReplayLoop() {
 }
 
 btnHighlights.addEventListener('click', openHighlightsModal);
+btnHudHighlights.addEventListener('click', openHighlightsModal);
+tabHlAll.addEventListener('click', () => { activeHlFilter = 'all'; renderHighlightsList(); });
+tabHlDodge.addEventListener('click', () => { activeHlFilter = 'dodge'; renderHighlightsList(); });
+tabHlShot.addEventListener('click', () => { activeHlFilter = 'shot'; renderHighlightsList(); });
 btnOverlayHl.addEventListener('click', openHighlightsModal);
 btnCloseHl.addEventListener('click', closeHighlightsModal);
 btnClearHl.addEventListener('click', () => {
@@ -626,6 +680,7 @@ btnClearHl.addEventListener('click', () => {
 btnHlBack.addEventListener('click', () => {
   stopReplayLoop();
   hlPlayer.classList.add('hidden');
+  hlFilterTabs.classList.remove('hidden');
   hlList.classList.remove('hidden');
   renderHighlightsList();
 });
@@ -785,10 +840,8 @@ function updateTreadMarks(tank, dt) {
 
 function finishRound(result) {
   state.phase = 'gameover';
-  if (config.mode === 'brawl') {
-    recorder.flushPending(state.maze);
-    syncHighlightBadge();
-  }
+  recorder.flushPending(state.maze);
+  syncHighlightBadge();
 
   if (config.mode === 'vs') {
     const playerWon = result.winner === 'player';
@@ -821,7 +874,7 @@ function finishRound(result) {
       kills: pKills,
       duration: state.roundTime,
     });
-    btnOverlayHl.classList.add('hidden');
+    btnOverlayHl.classList.toggle('hidden', recorder.highlights.length === 0);
   } else {
     overlayEyebrow.textContent = 'AI BRAWL RESULT';
     if (result.survivor) {
@@ -940,20 +993,20 @@ function stepSimulation(dt) {
           tank.hitFlash = 0.16;
           state.shake = Math.min(1, state.shake + 0.5);
           sound.playHit();
-          recorder.notifyTankHit(tank.id, state.roundTime);
+          const shooter = b.owner !== tank.id ? state.tanks.find((tk) => tk.id === b.owner) : null;
+          const remainingAlive = state.tanks.filter((tk) => tk.hp > 0).length;
+          const isFinalKill = tank.hp === 0 && remainingAlive <= 1;
+          recorder.notifyBulletImpact(b, tank, shooter, state, isFinalKill);
 
           const col = tank.palette ? tank.palette.body : COLORS.player.body;
           spawnParticles(b.x, b.y, col, tank.hp === 0 ? 22 : 10, 50, 190, tank.hp === 0 ? 5.5 : 3.8);
           spawnRing(tank.x, tank.y, col, tank.hp === 0 ? 34 : 20);
 
           if (tank.hp === 0) {
-            if (b.owner !== tank.id) {
-              const shooter = state.tanks.find((tk) => tk.id === b.owner);
-              if (shooter) shooter.kills += 1;
-            }
+            if (shooter) shooter.kills += 1;
             if (state.focusTankId === tank.id) {
               state.focusDeadTimer = 1.0;
-              state.focusNextKillerId = b.owner !== tank.id ? b.owner : null;
+              state.focusNextKillerId = shooter ? shooter.id : null;
             }
           }
 
@@ -972,14 +1025,35 @@ function stepSimulation(dt) {
           : null;
         const nextAlive = killer || state.tanks.find((t) => t.hp > 0) || null;
         state.focusTankId = nextAlive ? nextAlive.id : null;
+        state.directorHoldTimer = 1.6;
         lastRosterHtml = '';
       }
     }
 
-    // 4. Record rolling snapshots & auto-detect bullet-dodge highlights in AI Brawl mode
-    if (config.mode === 'brawl') {
-      recorder.recordStep(state, dt, true, state.focusTankId, state.aiEvading);
+    // Global Highlight Hunter (Auto-Director): automatically tracks the highest-tension AI across the whole map
+    if (config.mode === 'brawl' && state.autoDirector && state.focusDeadTimer <= 0) {
+      if (state.directorHoldTimer > 0) state.directorHoldTimer -= dt;
+      state.directorScanTimer -= dt;
+      if (state.directorScanTimer <= 0) {
+        state.directorScanTimer = 0.32;
+        const hot = recorder.findGlobalHotspot(state, state.aiEvading);
+        if (hot.tankId) {
+          const curAlive = state.tanks.find((t) => t.id === state.focusTankId && t.hp > 0);
+          if (!curAlive) {
+            state.focusTankId = hot.tankId;
+            state.directorHoldTimer = 1.8;
+            lastRosterHtml = '';
+          } else if (hot.tankId !== state.focusTankId && state.directorHoldTimer <= 0 && hot.score >= 85) {
+            state.focusTankId = hot.tankId;
+            state.directorHoldTimer = 2.2;
+            lastRosterHtml = '';
+          }
+        }
+      }
     }
+
+    // 4. Record rolling snapshots & auto-detect highlights (dodges + snipes/kills) in both modes
+    recorder.recordStep(state, dt, true, state.focusTankId, state.aiEvading);
 
     // 5. Check round end condition
     if (config.mode === 'vs') {
@@ -1116,10 +1190,10 @@ function syncHUD() {
   // Interactive Focus Roster (when in Brawl mode)
   if (config.mode === 'brawl') {
     syncFocusPill();
-    const overviewBtn = `<button type="button" class="roster-chip ${state.focusTankId === null ? 'focused' : ''}" data-focus-id="ALL">全景</button>`;
+    const overviewBtn = `<button type="button" class="roster-chip ${state.focusTankId === null && !state.autoDirector ? 'focused' : ''}" data-focus-id="ALL">全景</button><button type="button" class="roster-chip ${state.autoDirector ? 'focused' : ''}" data-focus-id="AUTO">全局尋光</button>`;
     const chips = aiTanks
       .map((t) => {
-        const isFocused = state.focusTankId === t.id;
+        const isFocused = !state.autoDirector && state.focusTankId === t.id;
         return `
           <button type="button" class="roster-chip ${t.hp <= 0 ? 'dead' : ''} ${isFocused ? 'focused' : ''}" data-focus-id="${t.id}" ${t.hp <= 0 ? 'disabled' : ''}>
             <span class="dot" style="background:${t.palette.body}"></span>

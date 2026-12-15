@@ -4,28 +4,30 @@ import {
   TANK_RADIUS,
   BULLET_RADIUS,
   BULLET_SELF_GRACE,
-} from './constants.js?v=20261215d';
+} from './constants.js?v=20261215e';
 
-const MAX_BUFFER_FRAMES = 220;
-const PRE_EVENT_SECONDS = 2.1;
+const MAX_BUFFER_FRAMES = 230;
+const PRE_EVENT_SECONDS = 2.2;
 const POST_EVENT_SECONDS = 0.95;
-const MAX_SAVED_HIGHLIGHTS = 16;
+const MAX_SAVED_HIGHLIGHTS = 24;
 
 let nextHighlightId = 1;
 
 export class HighlightRecorder {
-  constructor(renderer, { onDodgeToast, onHighlightSaved } = {}) {
+  constructor(renderer, { onHighlightToast, onHighlightSaved } = {}) {
     this.renderer = renderer;
-    this.onDodgeToast = onDodgeToast || (() => {});
+    this.onHighlightToast = onHighlightToast || (() => {});
     this.onHighlightSaved = onHighlightSaved || (() => {});
 
     this.buffer = [];
     this.sampleAccum = 0;
-    this.activeTrackers = new Map(); // key: `${tankId}|${bulletId}` -> tracker
+    this.activeTrackers = new Map();
     this.pendingClips = [];
-    this.recentHitTimes = new Map(); // tankId -> roundTime
-    this.lastClipTriggerTime = new Map(); // tankId -> roundTime
-    this.dodgeCounts = new Map(); // tankId -> total dodges this round
+    this.recentHitTimes = new Map();
+    this.lastClipTriggerTime = new Map();
+    this.lastKillTime = new Map();
+    this.killStreak = new Map();
+    this.dodgeCounts = new Map();
     this.highlights = [];
     this._bulletUidMap = new WeakMap();
     this._nextBulletUid = 1;
@@ -38,6 +40,8 @@ export class HighlightRecorder {
     this.pendingClips = [];
     this.recentHitTimes.clear();
     this.lastClipTriggerTime.clear();
+    this.lastKillTime.clear();
+    this.killStreak.clear();
     this.dodgeCounts.clear();
   }
 
@@ -53,6 +57,71 @@ export class HighlightRecorder {
     this.recentHitTimes.set(tankId, roundTime);
   }
 
+  /**
+   * Detects broader combat highlights: multi-bounce ricochet snipes, 1-HP clutch kills,
+   * rapid multi-kills, and decisive final kills.
+   */
+  notifyBulletImpact(bullet, victim, shooter, state, isFinalKill = false) {
+    if (!victim) return;
+    this.notifyTankHit(victim.id, state.roundTime);
+    if (!shooter || shooter.id === victim.id) return;
+
+    const killed = victim.hp <= 0;
+    const bounces = bullet.bounces || 0;
+    let streak = 0;
+
+    if (killed) {
+      const prevKillT = this.lastKillTime.get(shooter.id) ?? -99;
+      streak = state.roundTime - prevKillT <= 4.2 ? (this.killStreak.get(shooter.id) || 1) + 1 : 1;
+      this.lastKillTime.set(shooter.id, state.roundTime);
+      this.killStreak.set(shooter.id, streak);
+    }
+
+    let badge = null;
+    let detail = '';
+    let focusId = shooter.id;
+
+    if (killed && streak >= 2) {
+      badge = streak >= 3 ? `${streak}連擊殺` : '快速雙殺';
+      detail = `擊毀 ${victim.label}`;
+    } else if (bounces >= 2) {
+      badge = killed ? `${bounces}彈反彈絕殺` : `${bounces}彈反彈神狙`;
+      detail = `命中 ${victim.label}`;
+      focusId = victim.id; // show the dramatic ricochet impact on victim
+    } else if (killed && shooter.hp === 1) {
+      badge = '殘血反殺';
+      detail = `1HP 反殺 ${victim.label}`;
+    } else if (killed && isFinalKill) {
+      badge = bounces >= 1 ? '反彈決勝殺' : '決勝擊殺';
+      detail = `終結 ${victim.label}`;
+      focusId = victim.id;
+    }
+
+    if (!badge) return;
+
+    const color = shooter.palette ? shooter.palette.body : '#181A1F';
+    this.pendingClips.push({
+      category: 'shot',
+      tankId: focusId,
+      tankLabel: shooter.label,
+      tankColor: color,
+      peakTime: state.roundTime,
+      startAt: Math.max(0, state.roundTime - PRE_EVENT_SECONDS),
+      endAt: state.roundTime + POST_EVENT_SECONDS,
+      minClearance: 0,
+      dodgeCount: 0,
+      badgeOverride: badge,
+      detailOverride: detail,
+    });
+
+    this.onHighlightToast({
+      tankId: focusId,
+      tankLabel: shooter.label,
+      badge,
+      detail,
+    });
+  }
+
   _getBulletUid(bullet) {
     let uid = this._bulletUidMap.get(bullet);
     if (!uid) {
@@ -63,12 +132,12 @@ export class HighlightRecorder {
   }
 
   /**
-   * Call once per simulation step during AI Brawl (or any active round).
+   * Call once per simulation step during active play (both AI Brawl & VS Mode).
    */
   recordStep(state, dt, enabled, focusTankId, evadingMap) {
     if (!enabled) return;
 
-    // 1. Sample compact frame snapshot at ~55-60Hz
+    // 1. Sample compact frame snapshot at ~60Hz
     this.sampleAccum += dt;
     if (this.sampleAccum >= 0.0165 || this.buffer.length === 0) {
       this.sampleAccum = 0;
@@ -78,20 +147,17 @@ export class HighlightRecorder {
       }
     }
 
-    // 2. Track close-call bullet dodges for living AI tanks
+    // 2. Counterfactual + razor-graze bullet dodge tracking
     const hitDist = TANK_RADIUS + BULLET_RADIUS;
-    const enterRadius = hitDist + 34;
-    const exitRadius = hitDist + 50;
+    const enterRadius = hitDist + 56;
+    const exitRadius = hitDist + 72;
     const liveBulletKeys = new Set();
 
     for (let i = 0; i < state.tanks.length; i++) {
       const tank = state.tanks[i];
-      if (tank.isPlayer || tank.hp <= 0) continue;
+      if (tank.hp <= 0) continue;
 
-      // If user is focused on one AI, track that AI with a generous threshold (15px);
-      // otherwise track all AIs with a tight razor-dodge threshold (10.5px).
-      if (focusTankId && tank.id !== focusTankId) continue;
-      const dodgeThreshold = focusTankId ? 15.0 : 10.5;
+      const isFocused = !!(focusTankId && tank.id === focusTankId);
 
       for (let bIdx = 0; bIdx < state.bullets.length; bIdx++) {
         const b = state.bullets[bIdx];
@@ -105,23 +171,41 @@ export class HighlightRecorder {
         const dy = b.y - tank.y;
         const dist = Math.hypot(dx, dy) || 0.001;
         const clearance = dist - hitDist;
-        // Relative radial velocity: negative = bullet approaching tank
         const rvx = b.vx - tank.vx;
         const rvy = b.vy - tank.vy;
         const radialVel = (dx * rvx + dy * rvy) / dist;
 
         let tr = this.activeTrackers.get(key);
         if (!tr) {
-          if (dist < enterRadius && radialVel < -18) {
+          if (dist < enterRadius && radialVel < -15) {
+            // Compute counterfactual: if tank kept its entry velocity without evading, how close would this bullet come?
+            const cfDist = linearClosestApproach(
+              tank.x,
+              tank.y,
+              tank.vx,
+              tank.vy,
+              b.x,
+              b.y,
+              b.vx,
+              b.vy,
+              0.55
+            );
             tr = {
               tankId: tank.id,
               tankLabel: tank.label,
               tankColor: tank.palette ? tank.palette.body : '#181A1F',
+              isFocused,
+              entryTime: state.roundTime,
+              entryX: tank.x,
+              entryY: tank.y,
+              entryVx: tank.vx,
+              entryVy: tank.vy,
+              counterfactualDist: cfDist,
               minClearance: clearance,
               closestTime: state.roundTime,
+              evasionDisplacement: 0,
               wasEvading: !!(evadingMap && evadingMap.get(tank.id)),
-              threshold: dodgeThreshold,
-              enteredAt: state.roundTime,
+              bouncesSeen: b.bounces || 0,
             };
             this.activeTrackers.set(key, tr);
           }
@@ -129,21 +213,26 @@ export class HighlightRecorder {
           if (clearance < tr.minClearance) {
             tr.minClearance = clearance;
             tr.closestTime = state.roundTime;
+            const elapsed = Math.max(0, state.roundTime - tr.entryTime);
+            const unEvadedX = tr.entryX + tr.entryVx * elapsed;
+            const unEvadedY = tr.entryY + tr.entryVy * elapsed;
+            tr.evasionDisplacement = Math.max(
+              tr.evasionDisplacement,
+              Math.hypot(tank.x - unEvadedX, tank.y - unEvadedY)
+            );
             if (evadingMap && evadingMap.get(tank.id)) tr.wasEvading = true;
           }
-          // Bullet has clearly passed closest approach and is receding
-          if ((radialVel > 18 && dist > tr.minClearance + hitDist + 4) || dist > exitRadius) {
-            this._finalizeTracker(tr, state);
+          if ((radialVel > 16 && dist > tr.minClearance + hitDist + 4) || dist > exitRadius) {
+            this._finalizeDodgeTracker(tr, state, focusTankId);
             this.activeTrackers.delete(key);
           }
         }
       }
     }
 
-    // Finalize trackers whose bullets disappeared (expired or hit wall/other tank)
     for (const [key, tr] of this.activeTrackers.entries()) {
       if (!liveBulletKeys.has(key)) {
-        this._finalizeTracker(tr, state);
+        this._finalizeDodgeTracker(tr, state, focusTankId);
         this.activeTrackers.delete(key);
       }
     }
@@ -165,48 +254,67 @@ export class HighlightRecorder {
     this.pendingClips = [];
   }
 
-  _finalizeTracker(tr, state) {
-    // Reject if the tank actually took damage right around this moment
+  _finalizeDodgeTracker(tr, state, focusTankId) {
+    const hitDist = TANK_RADIUS + BULLET_RADIUS;
+
+    // Reject if tank took damage around this moment
     const lastHit = this.recentHitTimes.get(tr.tankId) ?? -99;
     if (Math.abs(state.roundTime - lastHit) < 0.25) return;
+    if (tr.minClearance <= 0.15) return;
 
-    // Must be a genuine close dodge (positive clearance, within threshold)
-    if (tr.minClearance <= 0.2 || tr.minClearance > tr.threshold) return;
+    // Accurate dual verification:
+    // A) Razor Graze: hair's-breadth miss <= 8.5px (<= 10.5px for focused tank)
+    const razorLimit = tr.isFocused ? 10.5 : 8.5;
+    const isRazorGraze = tr.minClearance <= razorLimit;
+
+    // B) Active Counterfactual Swerve: bullet WOULD have hit un-evaded path, and tank actively swerved out!
+    const wasLethalThreat = tr.counterfactualDist <= hitDist + 5.0;
+    const activeLimit = tr.isFocused ? 26.0 : 21.0;
+    const isActiveSwerve =
+      wasLethalThreat &&
+      tr.minClearance <= activeLimit &&
+      (tr.evasionDisplacement >= 8.5 || tr.wasEvading);
+
+    if (!isRazorGraze && !isActiveSwerve) return;
+
+    // Global highlight hunting: record verified dodges across ALL tanks in the entire arena
+    // (regardless of which tank the camera is currently focused on).
 
     const prevCount = this.dodgeCounts.get(tr.tankId) || 0;
     this.dodgeCounts.set(tr.tankId, prevCount + 1);
 
-    // Check if there is already a pending clip for this tank we can upgrade into a multi-dodge combo!
-    const existingPending = this.pendingClips.find((c) => c.tankId === tr.tankId);
+    // Upgrade existing pending dodge clip for same tank into multi-dodge weave!
+    const existingPending = this.pendingClips.find((c) => c.category === 'dodge' && c.tankId === tr.tankId);
     if (existingPending) {
       existingPending.dodgeCount += 1;
       existingPending.minClearance = Math.min(existingPending.minClearance, tr.minClearance);
       existingPending.endAt = Math.max(existingPending.endAt, state.roundTime + POST_EVENT_SECONDS);
-      this.onDodgeToast({
+      const badge = existingPending.dodgeCount >= 3 ? `${existingPending.dodgeCount}連極限閃避` : '雙連閃避';
+      this.onHighlightToast({
         tankId: tr.tankId,
         tankLabel: tr.tankLabel,
-        tankColor: tr.tankColor,
-        clearance: tr.minClearance,
-        combo: existingPending.dodgeCount,
+        badge,
+        detail: `淨距 ${existingPending.minClearance.toFixed(1)}px`,
       });
       return;
     }
 
-    // Cooldown per tank to prevent overlapping spam clips
     const lastTrig = this.lastClipTriggerTime.get(tr.tankId) ?? -99;
-    if (state.roundTime - lastTrig < 1.8) {
-      this.onDodgeToast({
+    const dodgeBadge = isRazorGraze && tr.minClearance <= 6.0 ? '極限擦彈' : isActiveSwerve ? '身法急閃' : '精準閃避';
+
+    if (state.roundTime - lastTrig < 1.6) {
+      this.onHighlightToast({
         tankId: tr.tankId,
         tankLabel: tr.tankLabel,
-        tankColor: tr.tankColor,
-        clearance: tr.minClearance,
-        combo: 1,
+        badge: dodgeBadge,
+        detail: `淨距 ${tr.minClearance.toFixed(1)}px`,
       });
       return;
     }
 
     this.lastClipTriggerTime.set(tr.tankId, state.roundTime);
     this.pendingClips.push({
+      category: 'dodge',
       tankId: tr.tankId,
       tankLabel: tr.tankLabel,
       tankColor: tr.tankColor,
@@ -215,22 +323,22 @@ export class HighlightRecorder {
       endAt: state.roundTime + POST_EVENT_SECONDS,
       minClearance: tr.minClearance,
       dodgeCount: 1,
+      badgeOverride: dodgeBadge,
+      detailOverride: null,
     });
 
-    this.onDodgeToast({
+    this.onHighlightToast({
       tankId: tr.tankId,
       tankLabel: tr.tankLabel,
-      tankColor: tr.tankColor,
-      clearance: tr.minClearance,
-      combo: 1,
+      badge: dodgeBadge,
+      detail: `淨距 ${tr.minClearance.toFixed(1)}px`,
     });
   }
 
   _commitPendingClip(clip, maze) {
     const frames = this.buffer.filter((f) => f.t >= clip.startAt && f.t <= clip.endAt);
-    if (frames.length < 12) return;
+    if (frames.length < 10) return;
 
-    // Locate frame closest to peak dodge moment
     let peakIdx = 0;
     let bestDiff = Infinity;
     for (let i = 0; i < frames.length; i++) {
@@ -241,17 +349,20 @@ export class HighlightRecorder {
       }
     }
 
-    const badge =
-      clip.dodgeCount >= 3
-        ? `${clip.dodgeCount}連極限閃避`
-        : clip.dodgeCount === 2
-          ? '雙連閃避'
-          : clip.minClearance <= 6.5
-            ? '極限擦彈'
-            : '精準閃避';
+    let badge = clip.badgeOverride;
+    if (clip.category === 'dodge') {
+      if (clip.dodgeCount >= 3) badge = `${clip.dodgeCount}連極限閃避`;
+      else if (clip.dodgeCount === 2) badge = '雙連閃避';
+      else if (clip.minClearance <= 6.0) badge = '極限擦彈';
+    }
+
+    const detailText =
+      clip.detailOverride ||
+      `淨距 ${clip.minClearance.toFixed(1)}px`;
 
     const hl = {
       id: nextHighlightId++,
+      category: clip.category || 'dodge',
       tankId: clip.tankId,
       tankLabel: clip.tankLabel,
       tankColor: clip.tankColor,
@@ -260,6 +371,7 @@ export class HighlightRecorder {
       minClearance: clip.minClearance,
       dodgeCount: clip.dodgeCount,
       badge,
+      detailText,
       peakIdx,
       mazeWalls: maze.walls.map((w) => ({ ...w })),
       frames,
@@ -338,13 +450,73 @@ export class HighlightRecorder {
     };
   }
 
+
+  /**
+   * Global Highlight Hunter (Auto-Director):
+   * Scores every living tank across the entire arena by imminent bullet danger,
+   * active evasive maneuvering, crossfire density, and 1-HP clutch tension.
+   * Returns { tankId, score } for the hottest moment on the map.
+   */
+  findGlobalHotspot(state, evadingMap) {
+    const hitDist = TANK_RADIUS + BULLET_RADIUS;
+    let bestId = null;
+    let bestScore = -1;
+
+    for (let i = 0; i < state.tanks.length; i++) {
+      const t = state.tanks[i];
+      if (t.hp <= 0) continue;
+
+      let score = 0;
+      if (evadingMap && evadingMap.get(t.id)) score += 75;
+      if (t.hp === 1) score += 35;
+
+      let urgentCount = 0;
+      for (let bIdx = 0; bIdx < state.bullets.length; bIdx++) {
+        const b = state.bullets[bIdx];
+        if (b.owner === t.id && b.bounces === 0 && b.age < BULLET_SELF_GRACE) continue;
+        const dx = b.x - t.x;
+        const dy = b.y - t.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist > 220) continue;
+
+        const rvx = b.vx - t.vx;
+        const rvy = b.vy - t.vy;
+        const radialVel = (dx * rvx + dy * rvy) / dist;
+        if (radialVel < -20) {
+          const cfDist = linearClosestApproach(t.x, t.y, t.vx, t.vy, b.x, b.y, b.vx, b.vy, 0.75);
+          if (cfDist < hitDist + 38) {
+            urgentCount++;
+            score += (160 / (dist / 120 + 0.35)) * (cfDist < hitDist + 14 ? 1.45 : 0.85);
+          }
+        }
+      }
+      if (urgentCount >= 2) score += urgentCount * 55;
+
+      // Slight proximity tension bonus when two tanks are in close duel
+      for (let j = 0; j < state.tanks.length; j++) {
+        if (i === j) continue;
+        const o = state.tanks[j];
+        if (o.hp <= 0) continue;
+        const d = Math.hypot(o.x - t.x, o.y - t.y);
+        if (d < 160) score += (160 - d) * 0.25;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = t.id;
+      }
+    }
+
+    return { tankId: bestId, score: bestScore };
+  }
+
   renderThumbnail(hl) {
     const canvas = document.createElement('canvas');
     canvas.width = 180;
     canvas.height = 240;
     const ctx = canvas.getContext('2d');
     const peakFrame = hl.frames[hl.peakIdx] || hl.frames[0];
-    const cam = this._computeClampedCam(peakFrame, hl.tankId, 2.05);
+    const cam = this._computeClampedCam(peakFrame, hl.tankId, 2.0);
     this.renderer.renderFrameToContext(
       ctx,
       canvas.width,
@@ -361,8 +533,8 @@ export class HighlightRecorder {
     canvas.height = 800;
     const ctx = canvas.getContext('2d');
     const peakFrame = hl.frames[hl.peakIdx] || hl.frames[0];
-    const cam = this._computeClampedCam(peakFrame, hl.tankId, 1.95);
-    const banner = `TANK MOVE · ${hl.tankLabel} ${hl.badge} (${hl.minClearance.toFixed(1)}px)`;
+    const cam = this._computeClampedCam(peakFrame, hl.tankId, 1.92);
+    const banner = `TANK MOVE · ${hl.tankLabel} ${hl.badge} (${hl.detailText})`;
     this.renderer.renderFrameToContext(
       ctx,
       canvas.width,
@@ -376,10 +548,6 @@ export class HighlightRecorder {
     link.click();
   }
 
-  /**
-   * Exports a focused highlight video (MP4 on Safari when supported, WebM on Chrome/Firefox/Android).
-   * Falls back cleanly to PNG if MediaRecorder is unavailable.
-   */
   async downloadVideo(hl, onProgress = () => {}) {
     const canvas = document.createElement('canvas');
     canvas.width = 450;
@@ -433,17 +601,14 @@ export class HighlightRecorder {
       };
     });
 
-    const banner = `TANK MOVE · ${hl.tankLabel} ${hl.badge} (${hl.minClearance.toFixed(1)}px)`;
+    const banner = `TANK MOVE · ${hl.tankLabel} ${hl.badge} (${hl.detailText})`;
     const zoom = 1.9;
-    let camX = ARENA_WIDTH / 2;
-    let camY = ARENA_HEIGHT / 2;
     const firstCam = this._computeClampedCam(hl.frames[0], hl.tankId, zoom);
-    camX = firstCam.camX;
-    camY = firstCam.camY;
+    let camX = firstCam.camX;
+    let camY = firstCam.camY;
 
     recorder.start();
 
-    // Render highlight at ~0.75x smooth cinematic speed (30fps output)
     const stepStride = Math.max(1, Math.round(hl.frames.length / 95));
     for (let i = 0; i < hl.frames.length; i += stepStride) {
       const f = hl.frames[i];
@@ -473,4 +638,22 @@ export class HighlightRecorder {
     recorder.stop();
     return donePromise;
   }
+}
+
+/**
+ * Exact minimum Euclidean distance between two linearly moving points over t in [0, maxT].
+ */
+function linearClosestApproach(ax, ay, avx, avy, bx, by, bvx, bvy, maxT) {
+  const rx = ax - bx;
+  const ry = ay - by;
+  const dvx = avx - bvx;
+  const dvy = avy - bvy;
+  const denom = dvx * dvx + dvy * dvy;
+  let t = 0;
+  if (denom > 1e-6) {
+    t = -(rx * dvx + ry * dvy) / denom;
+    if (t < 0) t = 0;
+    else if (t > maxT) t = maxT;
+  }
+  return Math.hypot(rx + dvx * t, ry + dvy * t);
 }
