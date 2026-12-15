@@ -9,7 +9,7 @@ import {
   MAX_AMMO,
   RELOAD_TIME,
   COLORS,
-} from './constants.js';
+} from './constants.js?v=20261215c';
 
 export class ArenaRenderer {
   constructor(canvas) {

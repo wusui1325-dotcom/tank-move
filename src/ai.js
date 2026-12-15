@@ -6,15 +6,15 @@ import {
   TANK_MUZZLE_LENGTH,
   ARENA_WIDTH,
   ARENA_HEIGHT,
-} from './constants.js';
+} from './constants.js?v=20261215c';
 import {
   wrapAngle,
   stepTankPhysics,
   simulateBulletPath,
   samplePathAtTime,
   raycastWalls,
-} from './physics.js';
-import { posToCell, cellCenter, findShortestPath, computeBfsDistances } from './maze.js';
+} from './physics.js?v=20261215c';
+import { posToCell, cellCenter, findShortestPath, computeBfsDistances } from './maze.js?v=20261215c';
 
 /**
  * Upgraded Ultra-High Difficulty Fair Algorithmic AI:
@@ -147,7 +147,12 @@ export class TankAI {
         }
       }
 
-      predictedBullets.push({ bullet: b, segs, safeUntil });
+      predictedBullets.push({ bullet: b, segs, safeUntil, threatRank: minDistToAi + earliestThreatT * 90 });
+    }
+
+    if (predictedBullets.length > 10) {
+      predictedBullets.sort((a, b) => a.threatRank - b.threatRank);
+      predictedBullets.length = 10;
     }
 
     // ---------------------------------------------------------

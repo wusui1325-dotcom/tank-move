@@ -9,26 +9,29 @@ import {
   MIN_AI_BRAWL_COUNT,
   MAX_AI_BRAWL_COUNT,
   COLORS,
-} from './constants.js';
-import { generateMaze, pickSpawnPoints } from './maze.js';
+} from './constants.js?v=20261215c';
+import { generateMaze, pickSpawnPoints } from './maze.js?v=20261215c';
 import {
   createTank,
   stepTankPhysics,
   tryFireTank,
   stepBullet,
-} from './physics.js';
-import { TankAI } from './ai.js';
-import { SoundEngine } from './audio.js';
-import { ArenaRenderer } from './renderer.js';
-import { InputController } from './input.js';
+} from './physics.js?v=20261215c';
+import { TankAI } from './ai.js?v=20261215c';
+import { SoundEngine } from './audio.js?v=20261215c';
+import { ArenaRenderer } from './renderer.js?v=20261215c';
+import { InputController } from './input.js?v=20261215c';
 import {
   getSavedPlayerName,
   savePlayerName,
   fetchLeaderboard,
   submitMatchResult,
-} from './leaderboard.js';
+} from './leaderboard.js?v=20261215c';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 54;
+const MAX_LIVE_BULLETS = 40;
+let lastMultiAiHtml = '';
+let lastRosterHtml = '';
 
 // DOM references
 const canvas = document.getElementById('game-canvas');
@@ -275,6 +278,7 @@ function handlePlayerFire() {
   const bullet = tryFireTank(state.player, state.maze.walls);
   if (bullet) {
     state.bullets.push(bullet);
+    if (state.bullets.length > MAX_LIVE_BULLETS) state.bullets.shift();
     sound.playFire(true);
     spawnParticles(bullet.x, bullet.y, COLORS.player.body, 4, 30, 80, 3);
   }
@@ -525,6 +529,7 @@ function stepSimulation(dt) {
           const ab = tryFireTank(tank, walls);
           if (ab) {
             state.bullets.push(ab);
+            if (state.bullets.length > MAX_LIVE_BULLETS) state.bullets.shift();
             sound.playFire(false);
             spawnParticles(ab.x, ab.y, tank.palette.body, 4, 30, 80, 3);
           }
@@ -730,14 +735,18 @@ function syncHUD() {
     multiAiHud.classList.remove('hidden');
     const aliveCount = aiTanks.filter((t) => t.hp > 0).length;
     multiAiCountEl.textContent = `存活 ${aliveCount} / ${aiTanks.length}`;
-    multiAiDotsEl.innerHTML = aiTanks
+    const nextMultiHtml = aiTanks
       .map((t) => `<span class="mini-tank-dot ${t.hp <= 0 ? 'dead' : ''}" style="background:${t.palette.body}"></span>`)
       .join('');
+    if (nextMultiHtml !== lastMultiAiHtml) {
+      lastMultiAiHtml = nextMultiHtml;
+      multiAiDotsEl.innerHTML = nextMultiHtml;
+    }
   }
 
   // Spectator Roster (when in Brawl mode)
   if (config.mode === 'brawl') {
-    spectatorRoster.innerHTML = aiTanks
+    const nextRosterHtml = aiTanks
       .map((t) => `
         <span class="roster-chip ${t.hp <= 0 ? 'dead' : ''}">
           <span class="dot" style="background:${t.palette.body}"></span>
@@ -745,6 +754,10 @@ function syncHUD() {
         </span>
       `)
       .join('');
+    if (nextRosterHtml !== lastRosterHtml) {
+      lastRosterHtml = nextRosterHtml;
+      spectatorRoster.innerHTML = nextRosterHtml;
+    }
   }
 }
 
